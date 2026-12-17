@@ -1,0 +1,526 @@
+\documentclass{article}
+\usepackage{iclr2027_conference,times}
+\input{math_commands.tex}
+
+\usepackage[utf8]{inputenc}
+\usepackage{hyperref}
+\usepackage{url}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{amsfonts}
+\usepackage{amssymb}
+\usepackage{amsthm}
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{xcolor}
+
+\newtheorem{proposition}{Proposition}
+\newtheorem{corollary}{Corollary}
+\newtheorem{remark}{Remark}
+
+\title{Sign Inversion, Spectral Collapse, and Confounders in Jacobian Density Estimation for JEPAs}
+
+\author{
+Recep Kerem {\c C}elik \\
+\texttt{keremsoff@gmail.com}
+\And
+Can G{\"o}lo{\u g}lu \\
+\texttt{can@göloğlu.com}\thanks{ASCII (Punycode) equivalent: \texttt{can@xn--glolu-jua30a.com}.}
+}
+
+% Uncomment for camera-ready / non-anonymous preprint:
+% \iclrfinalcopy
+
+\begin{document}
+
+\maketitle
+\ificlrfinal\lhead{Preprint}\fi
+
+\begin{abstract}
+Joint-Embedding Predictive Architectures (JEPAs) regularized toward isotropic Gaussian embeddings relate input density to the log-volume of their encoder Jacobian, a quantity called JEPA-SCORE.
+When predictive invariance competes with Gaussianization, JEPA-SCORE undergoes a full-rank sign-inversion phase transition: dense modes receive smaller Jacobian volume than low-density valleys while RankMe and linear-probe accuracy stay high.
+In one dimension, Euler--Lagrange stationarity and weighted Poincar\'e inequalities establish both a $1/p(x)$ slope ceiling controlled by $\rho_{\mathrm{inv}} = \frac{1-\lambda}{\lambda}(\sigma_{\mathrm{aug}}/\sigma_{\mathrm{mode}})^2$ and an amplitude non-collapse window before $f^* \equiv 0$, showing that the bounded sample gradients that stabilize characteristic-function regularizers also drive density inversion, whereas Kullback--Leibler normalizing flows flatten without inverting.
+Under small geometric augmentations, local view covariance predicts non-monotonic spectral inversion: on FashionMNIST ConvNets ($74.6\%$ linear probe on the 32D head, $89.0\%$ on conv features, $\mathrm{RankMe} = 31.5/32$ at $\lambda=0.50$), Top-1 singular-value truncation lifts OOD AUROC from $0.100 \to 0.943$ on MNIST and $0.080 \to 0.871$ on complexity-matched patch-shuffled garments.
+On natural RGB CIFAR-10 ResNets trained with standard crop and color-jitter augmentations, however, leading singular values capture high-variance contrast rather than semantic density, making zero-Jacobian feature Mahalanobis superior.
+Across synthetic mixtures, FashionMNIST, CIFAR-10, and frozen DINOv2 Vision Transformers, we also isolate three evaluation confounders: Epps--Pulley quadrature aliasing under wide pre-SIGReg logits, $1/\mathrm{std}(h)$ contrast scaling in normalized blocks, and LayerNorm-driven additive-noise OOD inflation.
+\end{abstract}
+
+\section{Introduction}
+
+Joint-Embedding Predictive Architectures (JEPAs) map related views of an input into a shared latent space regularized against collapse \citep{assran2023ijepa,bardes2022vicreg,zbontar2021barlow}.
+When embeddings are pushed toward $\mathcal{N}(0, I_d)$---as in LeJEPA via Sketched Isotropic Gaussian Regularization (SIGReg; \citealt{balestriero2025lejepa})---change of variables links $\mathrm{JEPA\text{-}SCORE}(x) = \sum_{k} \log \sigma_k(J_f(x))$ to $\log p(x)$ up to a constant \citep{balestriero2025gaussian}, motivating direct use in out-of-distribution (OOD) detection and minority sampling \citep{minority2026jepa}.
+
+That density guarantee assumes zero view-prediction error and exact Gaussian pushforward hold simultaneously \citep{balestriero2025gaussian}.
+On overlapping stochastic views, those objectives conflict directly, and the uniformly bounded sample gradients that stabilize SIGReg (Theorem~4 of \citealt{balestriero2025lejepa}) cap the Gaussianizing force against invariance.
+Beyond a sharp threshold, JEPA-SCORE flips sign relative to $\log p(x)$ while RankMe \citep{garrido2023rankme}, Gaussian fit, and linear-probe accuracy remain high; even at amplitude collapse ($\mathrm{tr}\,\mathrm{Cov}(z) \to 0$), $0$-homogeneous RankMe rebounds on numerical noise.
+
+Evaluating exact synthetic densities, 5-seed FashionMNIST ConvNets, CIFAR-10 ResNets, and frozen Vision Transformers (DINOv2-ViT-S/14 and ViT-B/14; \citealt{oquab2024dinov2}) yields three contributions:
+\begin{itemize}
+\item \textbf{Slope ceiling, non-collapse window, and KL contrast (Sections~\ref{sec:theory} and \ref{sec:exp_synth}).} Bounded characteristic-function Gaussianization imposes a $1/p(x)$ slope ceiling governed by $\rho_{\mathrm{inv}} = \frac{1-\lambda}{\lambda}(\sigma_{\mathrm{aug}}/\sigma_{\mathrm{mode}})^2$, stays non-collapsed across a weighted-Poincar\'e window before $\mathrm{tr}\,\mathrm{Cov}(z) \to 0$, and maps to minibatch-scaled ($B\times$) LeJEPA. Kullback--Leibler (KL) flows instead enforce a $1/\sqrt{\eta}$ ceiling and stay positively aligned across $\rho_{\mathrm{inv}} \in [10^{-3}, 999]$.
+\item \textbf{Spectral-order inversion and natural-image boundary (Sections~\ref{sec:theory}--\ref{sec:exp_confound}).} Local view covariance $\Sigma_{\mathrm{aug}}(x)$ predicts non-monotonic singular-value inversion. On FashionMNIST (frozen linear probe $\mathrm{LP}_{32}=74.6\%$, $\mathrm{LP}_{2048}=89.0\%$, $\mathrm{RankMe}=31.5/32$ at $\lambda=0.50$), $\log\sigma_1$ lifts AUROC from $0.100 \to 0.943$ (MNIST), $0.110 \to 0.902$ (KMNIST), and $0.080 \to 0.871$ (\texttt{PatchShuf}), while showing where $m_{\mathrm{ID}}^*$ degrades ($\lambda \in [0.70, 0.94]$) and why Top-$m$ fails on crop/color-jitter CIFAR-10 ResNets where pre-head Mahalanobis dominates.
+\item \textbf{Three evaluation confounders (Section~\ref{sec:exp_confound}).} Controlled ablations isolate Epps--Pulley Nyquist aliasing on coarse $[-5,5]$ grids under wide initial logits, depth-matched $1/\mathrm{std}(h)$ normalization scaling in GroupNorm and Pre-LN blocks, and LayerNorm additive-noise OOD inflation on frozen DINOv2 ViTs.
+\end{itemize}
+
+\section{Theory: Why Bounded Gaussianization Inverts JEPA-SCORE}
+\label{sec:theory}
+
+Let $f_\theta : \mathbb{R}^D \to \mathbb{R}^d$ be a smooth encoder trained on $V$ views $x^{(v)} = g_v(x)$ with dimension-averaged LeJEPA \citep{balestriero2025lejepa}, which omits EMA teachers and stop-gradients by pulling $z^{(v)} = f_\theta(x^{(v)})$ to $\bar{z} = \frac{1}{V}\sum_{v=1}^V z^{(v)}$:
+\begin{equation}
+\label{eq:lejepa}
+\mathcal{L}(\theta) = (1 - \lambda)\,\underbrace{\frac{1}{V d}\,\mathbb{E}\!\left[\sum_{v=1}^V \bigl\|z^{(v)} - \bar{z}\bigr\|_2^2\right]}_{\mathcal{L}_{\mathrm{pred}}}
+\;+\; \lambda\,\underbrace{\mathbb{E}_{u \sim \mathrm{Unif}(\mathbb{S}^{d-1})}\!\left[\mathrm{EP}(u^\top z)\right]}_{\mathcal{L}_{\mathrm{SIGReg}}},
+\end{equation}
+where $\mathrm{EP}(h) = 2\int_0^{t_{\max}} |\hat{\varphi}_h(t) - \varphi_0(t)|^2 w(t)\,dt$ is the folded Epps--Pulley distance to $\mathcal{N}(0, 1)$ with $w(t) = \varphi_0(t) = e^{-t^2/2}$ \citep{epps1983test}.
+With singular values $\sigma_1(x) \ge \dots \ge \sigma_r(x)$ of $J_f(x) \in \mathbb{R}^{d \times D}$ ($r = \min(d, D)$, floored at $10^{-6}$ as in Listing~1 of \citealt{balestriero2025gaussian}) and $\mathrm{CovErr}(Z) \equiv \|\widehat{\mathrm{Cov}}(Z) - I_d\|_F / \sqrt{d}$, the Gaussian change-of-variables estimate and pure JEPA-SCORE are
+\begin{equation}
+\label{eq:jepa_score}
+s_{\mathrm{CoV}}(x) = -\frac{1}{2}\|f_\theta(x)\|_2^2 + s_{\mathrm{vol}}(x), \qquad s_{\mathrm{vol}}(x) = \sum_{k=1}^{r} \log \sigma_k\bigl(J_f(x)\bigr).
+\end{equation}
+
+\subsection{Variational Slope Ceiling, Poincar\'e Metastability, and KL Contrast}
+
+For isotropic additive views $x^{(v)} = x + \epsilon^{(v)}$, $\epsilon^{(v)} \sim \mathcal{N}(0, \sigma_{\mathrm{aug}}^2 I_D)$ ($V = 2$), Taylor expansion yields
+\begin{equation}
+\label{eq:pred_dirichlet}
+\mathcal{L}_{\mathrm{pred}}(f) = \frac{\sigma_{\mathrm{aug}}^2}{2 d}\,\mathbb{E}_{x \sim p}\!\left[\|J_f(x)\|_F^2\right] + O(\sigma_{\mathrm{aug}}^4),
+\end{equation}
+weighting $\|J_f(x)\|_F^2$ by $p(x)$.
+By total variance, any unconditioned predictor $q_\phi(z^{(1)}) \approx z^{(2)}$ on conditionally independent views obeys the same bound $\frac{1}{d}\mathbb{E}[\|q_\phi(z^{(1)}) - z^{(2)}\|_2^2] \ge \frac{\sigma_{\mathrm{aug}}^2}{d}\mathbb{E}_p[\|J_f\|_F^2] + O(\sigma_{\mathrm{aug}}^4)$ (unlike action-conditioned $q_\phi(z^{(1)}, a)$ on deterministic transitions).
+Noisy-view $\mathcal{L}_{\mathrm{SIGReg}}$ adds $O(\lambda\sigma_{\mathrm{aug}}^2)$ (Appendix~\ref{app:proof}), so the 1D functional below matches Eq.~\eqref{eq:lejepa} on clean anchors or as $\sigma_{\mathrm{aug}}, \lambda \to 0$ at fixed $\frac{1-\lambda}{\lambda}\sigma_{\mathrm{aug}}^2$.
+
+\begin{proposition}[Inverse-density slope ceiling and Poincar\'e collapse window]
+\label{prop:ceiling}
+Let $p$ be a smooth positive density on $\mathbb{R}$ with CDF $F_p(x) = \int_{-\infty}^x p(u)\,du$ and weighted Poincar\'e constant $C_{\mathrm{P}}(p) = \inf_{\mathrm{Var}_p(g)>0} \frac{\int p(g')^2\,dx}{\mathrm{Var}_p(g)}$, and consider the 1D functional
+\begin{equation}
+\label{eq:1d_functional}
+\mathcal{J}_{\mathrm{SIGReg}}[f] = \frac{1-\lambda}{2}\,\sigma_{\mathrm{aug}}^2 \int_{\mathbb{R}} p(x)\,f'(x)^2\,dx \;+\; 2\lambda \int_0^{t_{\max}} w(t)\,\bigl|\varphi_{f_\# p}(t) - \varphi_0(t)\bigr|^2\,dt,
+\end{equation}
+with $w(t) = \varphi_0(t) = e^{-t^2/2}$, $\lambda \in (0, 1)$, and $\sigma_{\mathrm{aug}} > 0$.
+\begin{enumerate}
+\item \textbf{Slope ceiling.} Every smooth stationary point $f^*$ satisfying $\lim_{|x|\to\infty} p(x)f^{*\prime}(x) = 0$ obeys
+\begin{equation}
+\label{eq:el_sigreg}
+p(x)\,f^{*\prime}(x) = \frac{\lambda}{(1-\lambda)\,\sigma_{\mathrm{aug}}^2} \int_{-\infty}^x p(u)\,\Psi_{f^*}\!\bigl(f^*(u)\bigr)\,du,
+\end{equation}
+where $\Psi_f(z) = -4\int_0^{t_{\max}} t\,w(t)\,\mathrm{Im}\!\bigl[(\overline{\varphi_{f_\# p}(t)} - \varphi_0(t))e^{itz}\bigr]dt$ satisfies $|\Psi_f(z)| \le 8(1 - e^{-t_{\max}^2/2}) < 8$. Hence at every $x \in \mathbb{R}$,
+\begin{equation}
+\label{eq:slope_bound}
+\bigl|f^{*\prime}(x)\bigr| \;\le\; \frac{8\lambda}{(1-\lambda)\,\sigma_{\mathrm{aug}}^2}\,\frac{\min\bigl(F_p(x),\,1 - F_p(x)\bigr)}{p(x)} \;\le\; \frac{4\lambda}{(1-\lambda)\,\sigma_{\mathrm{aug}}^2}\,\frac{1}{p(x)}.
+\end{equation}
+\item \textbf{Amplitude non-collapse window.} Let $C_{t_{\max}} = \int_0^{t_{\max}} t^2 w(t)(1 - \varphi_0(t))\,dt$ and $\tilde{C}_{t_{\max}} = \int_0^{t_{\max}} t^2 w(t)\,dt$ ($C_3 \approx 0.774$, $\tilde{C}_3 \approx 1.217$). Whenever $\frac{(1-\lambda)\sigma_{\mathrm{aug}}^2}{\lambda} < \frac{4 C_{t_{\max}}}{C_{\mathrm{P}}(p)}$, every constant map $f \equiv c$ is strictly suboptimal ($\inf_f \mathcal{J}_{\mathrm{SIGReg}}[f] < \mathcal{J}_{\mathrm{SIGReg}}[0]$); conversely, whenever $\frac{(1-\lambda)\sigma_{\mathrm{aug}}^2}{\lambda} > \frac{4 \tilde{C}_{t_{\max}}}{C_{\mathrm{P}}(p)}$, $f^* \equiv 0$ ($\mathrm{Var}_p(f^*) = 0$) is the unique global minimizer.
+\end{enumerate}
+\end{proposition}
+
+Complete proofs appear in Appendix~\ref{app:proof}.
+Proposition~\ref{prop:ceiling} separates three regimes on multimodal densities with mode width $\sigma_{\mathrm{mode}}$.
+First, exact Gaussianization at a mode peak $p(x_0) \asymp \pi_m / \sigma_{\mathrm{mode}}$ requires $f_0'(x_0) = p(x_0)/\phi(f_0(x_0)) \ge \sqrt{2\pi}\,p(x_0)$, which violates Eq.~\eqref{eq:slope_bound} once the dimensionless ratio crosses an $O(1)$ threshold:
+\begin{equation}
+\label{eq:rho_inv}
+\rho_{\mathrm{inv}} \;\equiv\; \frac{1-\lambda}{\lambda}\left(\frac{\sigma_{\mathrm{aug}}}{\sigma_{\mathrm{mode}}}\right)^2 \;>\; c_1.
+\end{equation}
+Second, Part~2 shows why crossing $\rho_{\mathrm{inv}} > c_1$ does not immediately collapse $f^*$ to zero: on separated modes, the global Poincar\'e constant is exponentially small in valley depth ($C_{\mathrm{P}}(p) \ll \sigma_{\mathrm{mode}}^{-2}$).
+Inside $c_1 < \rho_{\mathrm{inv}} < \frac{4 C_{t_{\max}}}{\sigma_{\mathrm{mode}}^2 C_{\mathrm{P}}(p)}$, constant maps remain unstable ($\mathrm{Var}_p(f^*) > 0$) while intra-mode slopes are crushed; whenever separated modes carry nonzero net characteristic-function force $\int_{\mathrm{mode}} p(u)\Psi_{f^*}(f^*(u))\,du \ne 0$, Eq.~\eqref{eq:el_sigreg} concentrates steep $1/p(x)$ transition cliffs in inter-mode valleys, inverting $\log|f^{*\prime}(x)|$ relative to $\log p(x)$.
+Finally, above $\frac{4\tilde{C}_{t_{\max}}}{\sigma_{\mathrm{mode}}^2 C_{\mathrm{P}}(p)}$, the encoder undergoes \emph{amplitude collapse} ($\mathrm{tr}\,\mathrm{Cov}(z) \to 0$); because $\mathrm{RankMe}(Z)$ normalizes by $\sum_k \sigma_k(Z)$ and is $0$-homogeneous, $\mathrm{RankMe}$ alone cannot detect isotropic shrinkage toward zero.
+
+\begin{corollary}[Spatial rescaling invariance in $\mathbb{R}^D$]
+\label{cor:scaling}
+For any $D, d \ge 1$ and $s > 0$, rescale $X' = s X$ ($p'(x') = s^{-D}p(x'/s)$) and $g_v'(x') = s\,g_v(x'/s)$.
+Then $f_s(x') = f(x'/s)$ achieves identical $\mathcal{L}_{\mathrm{pred}}$ and $\mathcal{L}_{\mathrm{SIGReg}}$ to $f$ in Eq.~\eqref{eq:lejepa}, preserves $\rho_{\mathrm{inv}}$, and satisfies $\sigma_k(J_{f_s}(x')) = s^{-1}\sigma_k(J_f(x'/s))$, leaving the Spearman correlation between $s_{\mathrm{vol}}$ and $\log p'$ (and any OOD AUROC) invariant.
+\end{corollary}
+
+\begin{remark}[Minibatch-$B$ scaling, gradient clipping, and dimension averaging]
+\label{rem:batch_d}
+The reference implementation of \citet{balestriero2025lejepa} multiplies $\mathrm{EP}(u^\top z)$ by minibatch size $B$ so the null statistic is $O(1)$.
+At weight $\lambda_{\mathrm{ref}}$, multiplying $\mathcal{L}_{\mathrm{SIGReg}}$ by $B$ rescales total loss and gradients by $c_B = (1 - \lambda_{\mathrm{ref}}) + B\lambda_{\mathrm{ref}}$ relative to the unscaled weight $\lambda = \frac{B\lambda_{\mathrm{ref}}}{c_B}$ ($c_{256} = 13.75$ and $\lambda = 0.9309$ at $\lambda_{\mathrm{ref}} = 0.05$).
+Under unclipped updates or when AdamW $\epsilon$ and gradient-clipping thresholds scale by $c_B$, optimization trajectories match identically; keeping a fixed clip threshold $1.0$ clips the $B\times$-scaled run $c_B\times$ earlier (Section~\ref{sec:exp_confound}).
+Averaging $\mathcal{L}_{\mathrm{pred}}$ by $1/d$ in Eq.~\eqref{eq:lejepa} likewise matches the $\mathbb{E}[u_j^2] = 1/d$ slice gradient scaling of $\mathcal{L}_{\mathrm{SIGReg}}$.
+\end{remark}
+
+\begin{proposition}[Why KL regularization flattens without inverting]
+\label{prop:kl}
+Let $p$ be a smooth positive density on $\mathbb{R}$ with $\mathbb{E}_p[|X|] < \infty$.
+Replacing $\mathcal{L}_{\mathrm{SIGReg}}$ in Eq.~\eqref{eq:1d_functional} with $\lambda\,\mathrm{KL}(f_\# p \,\|\, \mathcal{N}(0, 1)) = \lambda\,\mathbb{E}_p[\frac{1}{2}f^2 - \log f'] + \mathrm{const}$ ($f' > 0$) under $\lim_{|x|\to\infty} p(x)(\eta f'(x) - 1/f'(x)) = 0$ yields the stationary slope
+\begin{equation}
+\label{eq:kl_slope}
+f_{\mathrm{KL}}^{*\prime}(x) = \frac{2\,p(x)}{M(x) + \sqrt{M(x)^2 + 4\eta\,p(x)^2}} \;<\; \frac{1}{\sqrt{\eta}}, \qquad \eta = \frac{1-\lambda}{\lambda}\sigma_{\mathrm{aug}}^2,
+\end{equation}
+where $M(x) = -\int_{-\infty}^x p(u)f_{\mathrm{KL}}^*(u)\,du \in (0, 2\eta^{-1/2}\mathbb{E}_p[|X|]]$ for all $x \in \mathbb{R}$.
+In particular, if $p = \mathcal{N}(0, \sigma^2)$, then $f_{\mathrm{KL}}^*(x) = (\eta + \sigma^2)^{-1/2}x$ has constant slope everywhere.
+Generally, writing $M = \eta^{-1/2}\tilde{M}_\eta$ with $0 < \tilde{M}_\eta(x) \le 2\mathbb{E}_p[|X|]$: (i) as $\eta \to \infty$ at any fixed $x$, $\eta p(x)^2 \gg \tilde{M}_\eta(x)^2$ and $f_{\mathrm{KL}}^{*\prime}(x) = \frac{1}{\sqrt{\eta}}\bigl(1 - \frac{\tilde{M}_\eta(x)}{2\eta p(x)} + O((\eta p)^{-2})\bigr)$ linearizes globally toward $1/\sqrt{\eta}$ from below; (ii) at fixed $\eta$ in deep valleys or tails where $p(x) \ll \tilde{M}_\eta(x)/\sqrt{\eta}$, $f_{\mathrm{KL}}^{*\prime}(x) = \frac{\sqrt{\eta}\,p(x)}{\tilde{M}_\eta(x)}(1 + O(\eta p^2/\tilde{M}_\eta^2))$ decays proportionally to $p(x)$.
+\end{proposition}
+
+Unlike SIGReg's $1/p(x)$ valley cliff, KL's $-\log|\det J_f|$ barrier \citep{dinh2017density} keeps $f_{\mathrm{KL}}^{*\prime}(x)$ smaller in deep valleys than at mode peaks at moderate $\eta$ and drives $\mathrm{std}(\log|\det J_f|) \to 0$ as $\eta \to \infty$, flattening without inverting.
+
+\subsection{Anisotropic View Covariance, VJP Sketches, and Top-\texorpdfstring{$m$}{m} Truncation}
+
+\paragraph{Spectral-order sign inversion under structured views.}
+Suppose continuous local augmentations $g_v(x) = \mu_{\mathrm{aug}}(x) + \delta_v$ ($V \ge 2$ conditionally i.i.d.\ views) have conditional mean $\mu_{\mathrm{aug}}(x) = \mathbb{E}_v[g_v(x)\mid x]$ and local covariance $\Sigma_{\mathrm{aug}}(x) = \mathrm{Cov}_v(\delta_v \mid x) \succeq 0$.
+Writing $J_\mu = J_f(\mu_{\mathrm{aug}}(x)) = \sum_{k=1}^r \sigma_k u_k v_k^\top$ and directional view variance $\sigma_{\mathrm{aug},k}(x)^2 \equiv v_k^\top \Sigma_{\mathrm{aug}}(x)v_k$, second-order Taylor expansion gives
+\begin{equation}
+\label{eq:aniso_pred}
+\mathcal{L}_{\mathrm{pred}}(f) = \frac{V - 1}{V d}\,\mathbb{E}_{p}\!\left[\mathrm{tr}\bigl(J_\mu\Sigma_{\mathrm{aug}}J_\mu^\top\bigr)\right] + O(\|\delta_v\|^3) = \frac{V - 1}{V d}\,\mathbb{E}_{p}\!\left[\sum_{k=1}^{r} \sigma_k^2\,\sigma_{\mathrm{aug},k}^2\right] + O(\|\delta_v\|^3),
+\end{equation}
+recovering Eq.~\eqref{eq:pred_dirichlet} when $V = 2$, $\mu_{\mathrm{aug}}(x) = x$, and $\Sigma_{\mathrm{aug}} = \sigma_{\mathrm{aug}}^2 I_D$.
+When discrete horizontal reflection $R x$ is also applied, conditioning on the flip indicator adds a non-local mirror term $\propto \|f(\mu_{\mathrm{aug}}(Rx)) - f(\mu_{\mathrm{aug}}(x))\|_2^2$ alongside Eq.~\eqref{eq:aniso_pred} on each branch.
+Under small geometric jitters orthogonal to inter-class variation, leading directions see small $\sigma_{\mathrm{aug},k}^2$ and resist inversion, intermediate directions aligned with $\Sigma_{\mathrm{aug}}(x)$ invert first, and tail directions partially rebound; under strong natural-image crop and color augmentations, however, $\sigma_1(J_f)$ can track contrast gradients instead of semantic density (Section~\ref{sec:exp_confound}).
+
+\paragraph{Label-free radial audit and truncated/sketched scores.}
+In low-$d$ Gaussianized spaces where $-\frac{1}{2}\|z\|_2^2$ tracks $\log p(x)$, sign inversion is flagged without labels when $\tau_{\mathrm{audit}} \equiv$ $\mathrm{Spearman}(s_{\mathrm{vol}},$ $-\frac{1}{2}\|z\|_2^2) < 0$.
+To probe leading singular subspaces, we compare the top-$m$ prefix $S_{1:m}$ (with fixed rank $m$, or choosing $m_{\mathrm{ID}}^* \in \{1, \dots, m_{\max}\}$ to maximize the ID validation log-singular-value gap $\overline{\log\sigma_m} - \overline{\log\sigma_{m+1}}$) against the $m$-probe orthonormal VJP sketch ($U \in \mathbb{R}^{d \times m}$, $U^\top U = I_m$),
+\begin{equation}
+\label{eq:prefix_score}
+S_{1:m}(x) = \sum_{k=1}^{m} \log \sigma_k\bigl(J_f(x)\bigr), \qquad
+\hat{s}_{\mathrm{VJP}, m}(x) = \frac{d}{m} \sum_{j=1}^{m} \log \sigma_j\bigl(U^\top J_f(x)\bigr).
+\end{equation}
+Unbiased trace estimators \citep{hutchinson1989stochastic,han2015large,ubaru2017fast} target a polynomial surrogate of the full sum $S_{1:d}$ (up to bias near clamped $\sigma_k$) and thus converge onto the inverted full-spectrum score; $\hat{s}_{\mathrm{VJP},m}$ projects onto a random $m$-dimensional output subspace with $\sigma_1(U^\top J_f(x)) \le \sigma_1(J_f(x))$.
+
+\section{Experiments}
+\label{sec:experiments}
+
+\subsection{Exact Phase Diagram, KL Non-Inversion, and Amplitude Collapse}
+\label{sec:exp_synth}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/fig1_phase_diagram.pdf}
+\caption{\textbf{Phase transition, input-scale initialization, and KL contrast on 4D AnisotropicGMM (mean $\pm$ sample SD, 3 seeds).}
+\textbf{(a)} Pure JEPA-SCORE Spearman $\rho$ across $(\lambda, \sigma_{\mathrm{aug}})$ at $1\times$ scale with dashed $\rho = 0$ contour.
+\textbf{(b)} Collapse across $\rho_{\mathrm{inv}}$: input-scaled init $W_1/s$ aligns $1\times$ and $2\times$ curves ($|\Delta\rho| = 0.0113$), unscaled $2\times$ init shifts ($0.1770$), SIGReg stays inverted to $\rho_{\mathrm{inv}} = 999$, and 4D RealNVP KL stays positive across $[10^{-3}, 999]$.
+\textbf{(c)} Audit $\tau_{\mathrm{audit}} < 0$ flags 30/30 $1\times$ cells (10 inv, 20 pos; 30/30 at $2\times$) while $\mathrm{RankMe} \ge 3.97/4$.}
+\label{fig:phase}
+\end{figure}
+
+\paragraph{Setup and results.}
+Running locally on an Apple M3 Max workstation (details in Appendix~\ref{app:repro}), we train 3-layer residual SiLU MLPs ($d = 4$, 1000 steps) with Eq.~\eqref{eq:lejepa} ($M = 33$) on 6-mode 4D \texttt{AnisotropicGMM} ($\sigma_{\mathrm{mode}} = 0.22$) at scales $X$ and $2X$ across 30 $(\lambda, \sigma_{\mathrm{aug}})$ cells per scale (3 seeds; $\mathrm{ddof}=1$ throughout), crossing $\mathrm{wd} \in \{0, 10^{-4}\}$ with input-scale initialization ($W_1/s$ vs.\ $W_1$).
+Alongside SIGReg, we train a 6-layer 4D RealNVP flow with exact $\frac{1}{4}\mathrm{KL}(f_\# p \,\|\, \mathcal{N}(0, I_4))$ across $\rho_{\mathrm{inv}} \in [10^{-3}, 999]$ (3 seeds) and test non-invertible embeddings on 8D \texttt{spiral8} ($D=8, d=4$, 3 seeds).
+Figure~\ref{fig:phase} isolates three findings.
+First, $1\times$-vs.-$2\times$ alignment comes from matching Corollary~\ref{cor:scaling}'s parameterization $f_s(x') = f(x'/s)$ at initialization ($W_1 \leftarrow W_1/s$), cutting mean $|\Delta\rho|$ by $15.7\times$ from $0.1770$ (max $1.074$) to $0.0113$ (max $0.048$), whereas $\mathrm{wd} = 10^{-4}$ vs.\ $0$ changes mean $|\Delta\rho|$ by $< 10^{-4}$; inversion crosses zero at $\rho_{\mathrm{inv}} \approx 0.55$.
+Second, 4D RealNVP KL stays positive across six decades: $+0.913 \pm 0.016$ ($\rho_{\mathrm{inv}} = 10^{-3}$), $+0.939 \pm 0.008$ ($\rho_{\mathrm{inv}} = 2.30$, vs.\ SIGReg $-0.867 \pm 0.021$), and $+0.485 \pm 0.145$ ($\rho_{\mathrm{inv}} = 999$), while $\mathrm{std}(\log|\det J_f|)$ shrinks $182\times$ ($2.915 \to 0.016$).
+Third, SIGReg stays full-rank ($\mathrm{RankMe} \ge 3.87$, $\mathrm{tr}\,\mathrm{Cov}(z) \in [2.33, 3.41]$) across $\rho_{\mathrm{inv}} \in [0.95, 65.7]$, contracts directionally at $\rho_{\mathrm{inv}} = 249$ ($\mathrm{RankMe} = 2.23$, $\mathrm{tr}\,\mathrm{Cov}(z) = 1.80$), and hits amplitude collapse at $\rho_{\mathrm{inv}} = 999$: $\mathrm{tr}\,\mathrm{Cov}(z) = 0.00000$ ($f^* \equiv 0$) while $0$-homogeneous $\mathrm{RankMe}$ rebounds to $3.41/4.0$ on numerical noise ($\rho = -0.831 \pm 0.038$).
+Comparing Eq.~\eqref{eq:jepa_score}'s radial and volume terms, $-\frac{1}{2}\|z\|_2^2$ alone reaches $+0.936$ on invertible 4D \texttt{AnisotropicGMM} at $(\lambda=0.85, \sigma_{\mathrm{aug}}=0.02)$ (vs.\ $+0.867$ $s_{\mathrm{vol}}$, $+0.922$ $s_{\mathrm{CoV}}$), whereas on non-invertible 8D \texttt{spiral8} ($D=8 \to d=4$), $s_{\mathrm{vol}}$ still flips at full rank ($\mathrm{RankMe} \ge 3.98$) from $-0.662 \pm 0.010$ ($\lambda=0.05$) to $+0.478 \pm 0.017$ ($\lambda=0.70$) and $s_{\mathrm{CoV}}$ ($+0.596$) surpasses $-\frac{1}{2}\|z\|_2^2$ ($+0.557$) once un-inverted ($\lambda = 0.85$).
+
+\subsection{Real-Vision Sign Inversion, Complexity Controls, and Spectral Decomposition}
+\label{sec:exp_vision}
+
+\paragraph{Protocol.}
+We train 5 seeds of smooth ConvNets (\texttt{Conv2d + SiLU}, $32 \to 64 \to 128$, $2048\text{D} \to 256\text{D} \to d=32$, unnormalized) on 59,500 FashionMNIST images for 4,500 steps ($19.2$ epochs, $5\%$ warmup + cosine) with horizontal flips, affine jitter ($\pm 12^\circ$, $\pm 10\%$ shift, $\pm 12\%$ scale), and $\sigma=0.08$ noise, fitting linear probes at all three widths ($\mathrm{LP}_{2048}, \mathrm{LP}_{256}, \mathrm{LP}_{32}$).
+Exact 32D SVDs, 8-probe VJP, and ID-Mahalanobis ($2\text{k}$ ID train images) are evaluated on stratified $n = 1{,}000$ test splits across MNIST (`MN`), KMNIST (`KM`), and \texttt{FMNIST-PatchShuf} (`Shuf`, $4 \times 4$ permuted $7 \times 7$ patches preserving pixel histograms and $\mathrm{std}(x)$); $m_{\mathrm{ID}}^*$ ($1 \le m \le 8$) uses 500 held-out ID validation images.
+
+\begin{table}[t]
+\centering
+\caption{\textbf{FashionMNIST sign-inversion sweep (mean $\pm$ sample SD, 5 seeds, $d=32$, stratified $n=1{,}000$/split).}
+$S_{1:32}$ AUROC on MNIST (`MN`), KMNIST (`KM`), and \texttt{PatchShuf} (`Shuf`), plus MNIST $-\frac{1}{2}\|z\|_2^2$ (`MN Gauss`). At $\lambda = 0.50$, $\mathrm{LP}_{32} = 74.6\%$ ($\mathrm{LP}_{256} = 81.5\%, \mathrm{LP}_{2048} = 89.0\%$), $\mathrm{RankMe} = 31.5/32$, and $\mathrm{CovErr} = 0.319$, while $S_{1:32}$ inverts on all OOD sets.}
+\label{tab:tier2a}
+\scriptsize
+\setlength{\tabcolsep}{2.65pt}
+\begin{tabular}{@{}rccccccccc@{}}
+\toprule
+$\lambda$ & MN $S_{1:32}$ & KM $S_{1:32}$ & Shuf $S_{1:32}$ & MN Gauss & $\tau_{\mathrm{audit}}$ & RankMe & CovErr & $\mathrm{LP}_{32}$ (\%) & $\mathrm{LP}_{2048}$ (\%) \\
+\midrule
+0.10 & $.299{\pm}.041$ & $.302{\pm}.037$ & $.224{\pm}.029$ & $.138{\pm}.015$ & $-.236{\pm}.023$ & $19.3{\pm}0.1$ & $.892{\pm}.006$ & $72.1{\pm}0.3$ & $\mathbf{89.2{\pm}0.2}$ \\
+0.25 & $.174{\pm}.036$ & $.183{\pm}.035$ & $.119{\pm}.019$ & $.321{\pm}.048$ & $-.196{\pm}.022$ & $26.8{\pm}0.3$ & $.565{\pm}.007$ & $73.4{\pm}0.3$ & $89.1{\pm}0.1$ \\
+0.50 & $.100{\pm}.016$ & $.110{\pm}.010$ & $.080{\pm}.013$ & $.356{\pm}.072$ & $-.162{\pm}.019$ & $\mathbf{31.5{\pm}0.1}$ & $\mathbf{.319{\pm}.015}$ & $\mathbf{74.6{\pm}0.5}$ & $89.0{\pm}0.1$ \\
+0.70 & $.135{\pm}.039$ & $.114{\pm}.025$ & $.092{\pm}.014$ & $\mathbf{.385{\pm}.025}$ & $-.144{\pm}.014$ & $\mathbf{31.6{\pm}0.0}$ & $.329{\pm}.014$ & $73.3{\pm}0.2$ & $88.7{\pm}0.1$ \\
+0.85 & $.247{\pm}.049$ & $.161{\pm}.033$ & $.123{\pm}.014$ & $.369{\pm}.084$ & $-.101{\pm}.035$ & $31.5{\pm}0.0$ & $.343{\pm}.013$ & $72.0{\pm}0.9$ & $88.6{\pm}0.2$ \\
+0.94 & $.569{\pm}.060$ & $.328{\pm}.034$ & $.177{\pm}.007$ & $.227{\pm}.044$ & $-.111{\pm}.026$ & $31.5{\pm}0.0$ & $.373{\pm}.019$ & $70.6{\pm}0.6$ & $88.2{\pm}0.2$ \\
+0.98 & $\mathbf{.683{\pm}.051}$ & $\mathbf{.512{\pm}.029}$ & $\mathbf{.269{\pm}.022}$ & $.265{\pm}.054$ & $-.259{\pm}.033$ & $31.3{\pm}0.1$ & $.431{\pm}.013$ & $71.7{\pm}0.5$ & $87.7{\pm}0.1$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/fig2_spectral_inversion.pdf}
+\caption{\textbf{Spectral-order sign inversion on FashionMNIST ($d=32$, mean $\pm$ sample SD across 5 seeds).}
+\textbf{(a)} Per-rank MNIST AUROC of $\log \sigma_k(J_f(x))$ with dashed $0.50$ contours: $k = 1, 2$ stay at $0.70\text{--}0.97$, intermediate modes ($k \approx 6\text{--}20$, trough $0.054$ at $k=12, \lambda=0.50$) invert hardest, and tail modes ($k = 29\text{--}32$) rebound past $0.50$ ($0.54\text{--}0.73$ at $\lambda=0.10$, lower-left contour).
+\textbf{(b--c)} $S_{1:m}$, $S_{1:m_{\mathrm{ID}}^*}$, 256D ID-Mahalanobis, VJP-8, $S_{1:32}$, and $-\frac{1}{2}\|z\|_2^2$.}
+\label{fig:spectral}
+\end{figure}
+
+\paragraph{Inversion vs.\ complexity and limits of $m_{\mathrm{ID}}^*$.}
+At $\lambda = 0.50$ (Table~\ref{tab:tier2a}), the 32D head is full-rank ($\mathrm{RankMe} = 31.5/32$, $\mathrm{tr}\,\mathrm{Cov}(z) = 30.4$), Gaussianized ($\mathrm{CovErr} = 0.319$), and reaches its highest $\mathrm{LP}_{32}$ ($74.6\%$; $\mathrm{LP}_{2048} = 89.0\%$), yet $S_{1:32}$ inverts on MNIST ($0.100$), KMNIST ($0.110$), and \texttt{PatchShuf} ($0.080$).
+Because \texttt{PatchShuf} preserves pixel histograms identically, this $0.080$ AUROC reflects invariance-driven Jacobian contraction inside garment modes rather than pixel-complexity bias \citep{nalisnick2019deep,serra2020input}.
+In 32D $z$-space, $-\frac{1}{2}\|z\|_2^2 \le 0.385$ and 32D Mahalanobis $\le 0.239$ on MNIST because SIGReg merges classes toward one Gaussian ball, whereas pre-head 256D Mahalanobis reaches $0.863\text{--}0.899$ on \texttt{PatchShuf}.
+Across singular values (Figure~\ref{fig:spectral}, Table~\ref{tab:spectral}; SDs $\le 0.084$), inversion is non-monotonic: at $\lambda = 0.10$, $k = 1, 2$ score $0.965, 0.702$, $k = 8\text{--}13$ drop to $0.137\text{--}0.158$, and $k = 29\text{--}32$ rebound to $0.542\text{--}0.734$.
+Evaluating all five scores across all three OOD splits also shows two boundaries: (i) $m_{\mathrm{ID}}^*$ picks $m = 1$ on all 5 seeds at $\lambda \in \{0.10, 0.25, 0.50, 0.98\}$ (matching Top-1 at $0.943, 0.902, 0.871$ for $\lambda = 0.50$), but shifts to $\bar{m}_{\mathrm{ID}}^* \in [4.0, 5.4]$ at $\lambda \in \{0.70, 0.85, 0.94\}$, trailing Top-1 by $6\text{--}19$ points; and (ii) VJP-8 stays below $0.44$ on \texttt{PatchShuf} throughout, while 256D Mahalanobis leads \texttt{PatchShuf} for $\lambda \ge 0.70$.
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Spectral-truncation and Mahalanobis OOD AUROC on FashionMNIST (mean across 5 seeds; SDs $\le 0.084$ in \texttt{results/fmnist\_unified.tsv}).}
+Top-1 ($\log\sigma_1$), Top-4 ($S_{1:4}$), ID-eigengap $S_{1:m_{\mathrm{ID}}^*}$ (mean $\bar{m}^*$ shown), 8-probe VJP, and zero-Jacobian 256D ID-Mahalanobis (`Maha`). Best per row and split in bold.}
+\label{tab:spectral}
+\scriptsize
+\setlength{\tabcolsep}{1.65pt}
+\begin{tabular}{@{}rc ccccc ccccc ccccc@{}}
+\toprule
+& & \multicolumn{5}{c}{\textbf{MNIST AUROC ($\uparrow$)}} & \multicolumn{5}{c}{\textbf{KMNIST AUROC ($\uparrow$)}} & \multicolumn{5}{c}{\textbf{FMNIST-PatchShuf ($\uparrow$)}} \\
+\cmidrule(lr){3-7} \cmidrule(lr){8-12} \cmidrule(lr){13-17}
+$\lambda$ & $\bar{m}^*$ & T-1 & T-4 & $m_{\mathrm{ID}}^*$ & VJP8 & Maha & T-1 & T-4 & $m_{\mathrm{ID}}^*$ & VJP8 & Maha & T-1 & T-4 & $m_{\mathrm{ID}}^*$ & VJP8 & Maha \\
+\midrule
+0.10 & $1.0$ & $\mathbf{.965}$ & $.675$ & $\mathbf{.965}$ & $.350$ & $.888$ & $\mathbf{.949}$ & $.640$ & $\mathbf{.949}$ & $.403$ & $.892$ & $\mathbf{.916}$ & $.611$ & $\mathbf{.916}$ & $.319$ & $.878$ \\
+0.25 & $1.0$ & $\mathbf{.952}$ & $.740$ & $\mathbf{.952}$ & $.330$ & $.890$ & $\mathbf{.938}$ & $.707$ & $\mathbf{.938}$ & $.390$ & $.902$ & $\mathbf{.903}$ & $.644$ & $\mathbf{.903}$ & $.284$ & $.889$ \\
+0.50 & $1.0$ & $\mathbf{.943}$ & $.715$ & $\mathbf{.943}$ & $.277$ & $.878$ & $\mathbf{.902}$ & $.704$ & $\mathbf{.902}$ & $.336$ & $.869$ & $\mathbf{.871}$ & $.653$ & $\mathbf{.871}$ & $.289$ & $.863$ \\
+0.70 & $4.0$ & $\mathbf{.897}$ & $.752$ & $.752$ & $.327$ & $.861$ & $\mathbf{.853}$ & $.724$ & $.724$ & $.337$ & $.845$ & $.807$ & $.658$ & $.658$ & $.304$ & $\mathbf{.855}$ \\
+0.85 & $5.4$ & $\mathbf{.900}$ & $.841$ & $.766$ & $.497$ & $.820$ & $\mathbf{.835}$ & $.756$ & $.667$ & $.379$ & $.797$ & $.763$ & $.669$ & $.573$ & $.311$ & $\mathbf{.849}$ \\
+0.94 & $5.0$ & $\mathbf{.928}$ & $.892$ & $.870$ & $.730$ & $.713$ & $\mathbf{.839}$ & $.784$ & $.747$ & $.521$ & $.763$ & $.763$ & $.682$ & $.629$ & $.361$ & $\mathbf{.843}$ \\
+0.98 & $1.0$ & $.840$ & $\mathbf{.848}$ & $.840$ & $.779$ & $.788$ & $.789$ & $.777$ & $.789$ & $.660$ & $\mathbf{.820}$ & $.690$ & $.644$ & $.690$ & $.438$ & $\mathbf{.899}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Natural-Image CIFAR-10 Boundary and Evaluation Confounders}
+\label{sec:exp_confound}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/fig3_confounders_and_audit.pdf}
+\caption{\textbf{Natural-image CIFAR-10 ResNet boundary and discretization/normalization confounders (mean $\pm$ sample SD, 3 seeds).}
+\textbf{(a)} CIFAR-10 \texttt{SmoothCIFARResNet} ($d=32$, stratified $n=1{,}000$/split): minibatch-$B$ scaling ($\lambda_{\mathrm{ref}}=0.05$) with matched clip threshold $c_B=13.75$ (open stars at effective $\lambda=0.931$) coincides with unscaled $\lambda=0.931$; unlike FashionMNIST, Top-1 fails to rescue SVHN ($0.381\text{--}0.572$) or \texttt{PatchShuf} ($0.385\text{--}0.579$), whereas zero-Jacobian ID-Mahalanobis reaches $0.935$ on SVHN at $\lambda=0.30$.
+\textbf{(b)} Log-scale Epps--Pulley Nyquist audit ($t_{\max}=5$): $1\times$ standard init stays low ($0.112\text{--}0.134$), whereas wide $8\times / 16\times$ initializations and $\sigma_0=12$ particles alias at $M=9$.
+\textbf{(c)} Depth-matched $2\times 2$ normalization audit on FashionMNIST ($\lambda=0.94$).}
+\label{fig:confounders}
+\end{figure}
+
+\paragraph{Natural-image CIFAR-10 ResNet boundary and minibatch-$B$ clipping.}
+To test whether spectral truncation generalizes beyond grayscale silhouettes, we train a 3-stage \texttt{SmoothCIFARResNet} ($3 \to 64 \to 128 \to 256$, $512 \to 32$, unnormalized) on CIFAR-10 with natural-image SSL views (\texttt{RandomResizedCrop} $[0.45, 1.0]$, horizontal flips, color jitter, grayscale; 2,000 steps, 3 seeds, stratified $n=1{,}000$/split; Figure~\ref{fig:confounders}a, \texttt{results/cifar10\_resnet.tsv}).
+Matching the clip threshold and AdamW $\epsilon$ by $c_B = 13.75$ (Remark~\ref{rem:batch_d}) aligns $B\times$ scaling ($\lambda_{\mathrm{ref}} = 0.05$) with unscaled $\lambda = 0.9309$: backbone LP ($52.0\%$ vs.\ $51.5\%$), $\mathrm{CovErr}$ ($0.712$ vs.\ $0.713$), \texttt{PatchShuf} Full/Top-1 ($0.356/0.397$ vs.\ $0.361/0.385$), SVHN Full/Top-1/Maha ($0.416/0.414/0.627$ vs.\ $0.433/0.412/0.634$), and MNIST Top-1 ($0.858$ vs.\ $0.854$); fixed clip $1.0$ clips $13.75\times$ earlier ($0.953$ MNIST Top-1, $\mathrm{CovErr} = 0.669$).
+On CIFAR-10, spectral truncation hits a clear natural-image boundary: at $\lambda = 0.30, 0.70$ ($65.3\%, 63.1\%$ backbone LP; $44.2\%, 45.5\%$ 32D LP), Top-1 lowers \texttt{PatchShuf} at $\lambda=0.30$ ($0.577$ vs.\ $0.691$ Full-32), stays inverted at $\lambda = 0.931$ ($0.385$ Top-1, $0.361$ Full-32), and fails on clean SVHN ($0.381\text{--}0.572$ Top-1, $0.304\text{--}0.508$ Full-32, $0.366\text{--}0.579$ $m_{\mathrm{ID}}^*$; GroupNorm drops SVHN to $0.261$ Full-32, $0.219$ Top-1).
+Under crop and color-jitter invariance, $\sigma_1(J_f)$ tracks contrast rather than semantic density; pre-head Mahalanobis reaches $0.935 \pm 0.007$ ($\lambda=0.30$) and $0.793 \pm 0.023$ ($\lambda=0.70$) on SVHN while sitting near chance ($0.466\text{--}0.486$) on global-pooled \texttt{PatchShuf}.
+
+\paragraph{Confounder 1: Epps--Pulley Nyquist aliasing under wide pre-SIGReg logits.}
+Trapezoidal quadrature of $\mathrm{EP}(h)$ on $M$ uniform half-line knots over $[0, t_{\max}]$ ($\Delta t = t_{\max}/(M - 1)$) makes $\cos(h t_j)$ periodic in $h$ with period $2\pi/\Delta t$ and Nyquist folding barrier $\pi/\Delta t$.
+Whereas the \texttt{lejepa} package defaults to $[0, 3]$ with $M = 17$ ($\pi/\Delta t = 16.76$, period $33.51$), Listing~1 of \citet{balestriero2025lejepa} writes \texttt{linspace(-5, 5, 17)} ($t_{\max} = 5, M = 9$, barrier $\pi/\Delta t = 5.03$, first alias minimum $2\pi/\Delta t = 10.05$).
+Across $M \in \{9, 17, 33, 65\}$ and $t_{\max} \in \{3, 5\}$ (3 seeds; Figure~\ref{fig:confounders}b), standard Kaiming init ($1\times$ output weights, $\lambda=0.80$) stays inside $|h| < 5.03$ ($\mathrm{CovErr} = 0.112\text{--}0.134$).
+When pre-SIGReg logits start wide ($8\times$ init at $\lambda=0.80$, $16\times$ at $\lambda=1.00$, or particles $Z_0 \sim \mathcal{N}(0, 12^2 I_4)$, $\mathrm{wd}=0$), $t_{\max}=5, M=9$ traps latents near $2\pi/\Delta t = 10.05$ ($\max|z| = 11.31$; $\mathrm{CovErr} = 0.925 \pm 0.017$, $74.2 \pm 2.4$, and $137.2 \pm 1.7$), whereas $[0,3], M=17$ avoids encoder aliasing ($0.185$) and $M = 33$ resolves both grids ($0.180\text{--}0.185$).
+
+\paragraph{Confounder 2: Depth-matched per-sample normalization and $1/\mathrm{std}(h)$ scaling.}
+GroupNorm \citep{wu2018group} and LayerNorm divide activations $h$ by $\mathrm{std}(h)$, contributing $\propto \mathrm{std}(h)^{-1}$ to $J_f(x)$ (yielding contrast shift $\Delta s_{\mathrm{vol}} \equiv \mathbb{E}[s_{\mathrm{vol}}(2X) - s_{\mathrm{vol}}(0.5X)] = -d\ln 4 = -44.4$ nats under exact $0$-homogeneity at $d=32$).
+A depth-matched $2 \times 2$ comparison at $\lambda = 0.94$ (3 seeds; Figure~\ref{fig:confounders}c) pairs 3-layer \texttt{Plain-3} vs.\ \texttt{GN-3} and 6-layer residual \texttt{PlainRes-6} ($h + r(h)$) vs.\ \texttt{PreLN-6} ($h + r(\mathrm{LN}(h))$), all at $88.1\text{--}89.3\%$ $\mathrm{LP}_{2048}$.
+Depth alone (\texttt{Plain-3} $\to$ \texttt{PlainRes-6}) lowers MNIST from $0.583 \pm 0.040$ to $0.410 \pm 0.038$ and shifts unnormalized $\Delta s_{\mathrm{vol}}$ from $-25.7 \pm 10.8$ to $-85.8 \pm 0.7$ nats while leaving \texttt{PatchShuf} flat ($0.169$ vs.\ $0.172$).
+Normalization at matched depth drops MNIST by $\sim 29$ points in both pairs ($0.583 \to 0.285$; $0.410 \to 0.120$), clamps $\Delta s_{\mathrm{vol}}$ onto $-34.6 \pm 0.2$ and $-34.7 \pm 2.4$ nats, and lowers \texttt{PatchShuf} ($0.169 \to 0.125$; $0.172 \to 0.084$) as $3 \times 3$ filters across $7 \times 7$ patch seams raise $\mathrm{std}(h)$ despite identical global $\mathrm{std}(x)$.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/fig4_vit_noise_confound.pdf}
+\caption{\textbf{Additive-noise Jacobian confound on frozen Meta DINOv2 backbones (CIFAR-10 ID, stratified $n=500$/split, 200-bootstrap SEs).}
+\textbf{(a)} ViT-S/14 ($d=384$) and \textbf{(b)} ViT-B/14 ($d=768$) across normalized noise $\sigma_{\mathrm{obs}} \in [0, 0.40]$ ($\approx 0.225\sigma_{\mathrm{obs}}$ in $[0,1]$): SVHN VJP-16 jumps from $0.497 \to 0.963$ and $0.606 \to 0.855$ from LayerNorm variance flooring, while sketched Top-1 ($\log\sigma_1(U^\top J_f)$) trails VJP-16 on these non-inverted models.
+\textbf{(c)} Noise drives $\tau_{\mathrm{audit}}$ from $+0.165, +0.177$ to $-0.290, -0.420$ (false inversion flags).}
+\label{fig:vit}
+\end{figure}
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Frozen DINOv2 additive-noise audit (stratified $n=500$/split, 200-bootstrap SEs on all columns).}
+Unadapted VJP-16 and sketched Top-1 (`SVHN Sk-1` $\equiv \log\sigma_1(U^\top J_f)$, $m=16$) vs.\ CIFAR-10-fitted Mahalanobis ($1\text{k}$ clean ID embeddings).
+Clean $\Delta s_{\mathrm{VJP16}}(2x \text{ vs.\ } 0.5x)$ is $-525.0$ nats on ViT-S/14 ($-384\ln 4 = -532.3$, $1.4\%$ offset) and $-1096.1$ on ViT-B/14 ($-768\ln 4 = -1064.7$, $2.9\%$ offset from unscaled patch bias and positional tokens).}
+\label{tab:vit}
+\scriptsize
+\setlength{\tabcolsep}{2.3pt}
+\begin{tabular}{@{}lrcccccccc@{}}
+\toprule
+Model & $\sigma_{\mathrm{obs}}$ & C100 V16 & C100 Maha & SVHN V16 & SVHN Sk-1 & SVHN Maha & MN V16 & MN Maha & $\tau_{\mathrm{audit}}$ \\
+\midrule
+ViT-S/14 & 0.00 & $.555{\pm}.019$ & $\mathbf{.772{\pm}.015}$ & $.497{\pm}.018$ & $.359{\pm}.017$ & $\mathbf{.709{\pm}.018}$ & $.899{\pm}.010$ & $\mathbf{.951{\pm}.007}$ & $+.165{\pm}.044$ \\
+($d{=}384$) & 0.10 & $.591{\pm}.019$ & $\mathbf{.760{\pm}.015}$ & $.830{\pm}.012$ & $.586{\pm}.018$ & $\mathbf{.842{\pm}.012}$ & $\mathbf{.999{\pm}.000}$ & $.982{\pm}.004$ & $+.213{\pm}.041$ \\
+& 0.30 & $.593{\pm}.017$ & $\mathbf{.711{\pm}.016}$ & $\mathbf{.963{\pm}.005}$ & $.740{\pm}.016$ & $.778{\pm}.014$ & $\mathbf{.998{\pm}.001}$ & $.965{\pm}.005$ & $-.156{\pm}.043$ \\
+& 0.40 & $.607{\pm}.016$ & $\mathbf{.674{\pm}.016}$ & $\mathbf{.955{\pm}.006}$ & $.731{\pm}.015$ & $.740{\pm}.015$ & $\mathbf{.997{\pm}.001}$ & $.966{\pm}.005$ & $-.290{\pm}.040$ \\
+\midrule
+ViT-B/14 & 0.00 & $.566{\pm}.019$ & $\mathbf{.805{\pm}.014}$ & $\mathbf{.606{\pm}.018}$ & $.449{\pm}.019$ & $.604{\pm}.020$ & $.876{\pm}.012$ & $\mathbf{.983{\pm}.004}$ & $+.177{\pm}.048$ \\
+($d{=}768$) & 0.10 & $.568{\pm}.019$ & $\mathbf{.751{\pm}.015}$ & $.650{\pm}.015$ & $.463{\pm}.019$ & $\mathbf{.714{\pm}.017}$ & $\mathbf{.996{\pm}.001}$ & $.977{\pm}.004$ & $+.138{\pm}.044$ \\
+& 0.30 & $.573{\pm}.018$ & $\mathbf{.677{\pm}.016}$ & $\mathbf{.855{\pm}.011}$ & $.553{\pm}.018$ & $.783{\pm}.015$ & $\mathbf{.997{\pm}.001}$ & $.991{\pm}.002$ & $-.316{\pm}.039$ \\
+& 0.40 & $.565{\pm}.019$ & $\mathbf{.650{\pm}.016}$ & $\mathbf{.849{\pm}.012}$ & $.547{\pm}.019$ & $.776{\pm}.015$ & $\mathbf{.995{\pm}.001}$ & $.991{\pm}.002$ & $-.420{\pm}.036$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Confounder 3: LayerNorm scaling and additive-noise inflation on frozen ViTs.}
+Following \citet{balestriero2025gaussian}, who evaluate JEPA-SCORE on frozen pretrained Vision Transformers including DINOv2, we test how Gaussian view perturbations (Eq.~4 of \citealt{balestriero2025gaussian}) or sensor noise interact with ViT LayerNorm blocks.
+On DINOv2-ViT-S/14 ($d=384$) and ViT-B/14 ($d=768$) across stratified $n = 500$ splits ($98 \times 98$; Figure~\ref{fig:vit}, Table~\ref{tab:vit}), CIFAR-10 and CIFAR-100 both lie inside LVD-142M's Sinkhorn--Knopp + KoLeo pretraining support, so clean unadapted VJP-16 scores $0.555 / 0.566$ on CIFAR-100 and $0.585 / 0.510$ on \texttt{PatchShuf}, whereas CIFAR-10-fitted Mahalanobis \citep{lee2018simple} reaches $0.772 / 0.805$ and $0.832 / 0.611$ at $17\times$ lower cost.
+Because DINOv2 is non-inverted ($\tau_{\mathrm{audit}} = +0.165, +0.177$), sketched $\log\sigma_1(U^\top J_f)$ trails full VJP-16 on clean inputs ($0.359$ vs.\ $0.497$ SVHN on ViT-S/14; $0.449$ vs.\ $0.606$ on ViT-B/14).
+Adding $\sigma_{\mathrm{obs}} = 0.30$ noise ($\approx 0.068$ in $[0,1]$) inflates SVHN VJP-16 by $+46.6$ points on ViT-S/14 ($0.497 \to 0.963$) and $+24.9$ points on ViT-B/14 ($0.606 \to 0.855$): clean $2x$ vs.\ $0.5x$ rescaling shifts VJP-16 by $-525.0$ nats on ViT-S/14 ($1.4\%$ from $-384\ln 4 = -532.3$) and $-1096.1$ on ViT-B/14 ($2.9\%$ from $-768\ln 4 = -1064.7$, due to unscaled patch biases and positional tokens before Block~0 LayerNorm), so $\sigma_{\mathrm{obs}} = 0.30$ floors low-contrast SVHN patch variance to $\sqrt{\mathrm{std}(x)^2 + \sigma_{\mathrm{obs}}^2}$, dropping SVHN by $519$ nats ($735 \to 216$) vs.\ $367$ on CIFAR-10 ($738 \to 371$) while driving $\tau_{\mathrm{audit}}$ to $-0.290$ and $-0.420$ at $\sigma_{\mathrm{obs}} = 0.40$.
+
+\section{Related Work}
+
+\paragraph{Self-supervised representation geometry and JEPA density.}
+Non-contrastive SSL avoids collapse via covariance regularization \citep{zbontar2021barlow,bardes2022vicreg} or predictive masking \citep{assran2023ijepa,oquab2024dinov2}, typically monitored by effective rank \citep{garrido2023rankme} or intrinsic dimension \citep{facco2017twonn}.
+\citet{balestriero2025lejepa} proved isotropic Gaussian optimality for downstream probes and introduced SIGReg via Epps--Pulley tests \citep{epps1983test}, while \citet{domb2026normal} studied Gaussianization via entropy maximization.
+\citet{balestriero2025gaussian} linked Gaussianized JEPA embeddings to $\log p(x)$ via JEPA-SCORE, enabling minority sampling \citep{minority2026jepa} and representation alignment \citep{balestriero2026platonic}, without characterizing full-rank sign inversion, spectral ordering, or evaluation confounders.
+
+\paragraph{Change-of-variables density, OOD detection, and log-determinant sketches.}
+Normalizing flows optimize exact $\log|\det J_f|$ under KL divergence \citep{dinh2017density}; even with exact likelihoods, pixel complexity favors smooth OOD inputs \citep{nalisnick2019deep,serra2020input}.
+Our patch-shuffle controls isolate invariance-driven sign inversion from pixel complexity, feature Mahalanobis \citep{lee2018simple} provides a zero-Jacobian baseline, and Proposition~\ref{prop:kl} shows why KL's $-\log|\det J_f|$ barrier avoids SIGReg's $1/p(x)$ inversion.
+Hutchinson \citep{hutchinson1989stochastic}, Chebyshev \citep{han2015large}, and Lanczos \citep{ubaru2017fast} estimators approximate the full log-spectrum $S_{1:d}$ and thus inherit full-spectrum inversion when intermediate modes flip.
+
+\section{Limitations and Practical Guidelines}
+\label{sec:limitations}
+
+Our exact slope ceiling and Poincar\'e bounds (Proposition~\ref{prop:ceiling}) are proved in 1D under small continuous augmentations; sharp non-asymptotic bounds for $D > d$ manifolds with discrete symmetries remain open.
+Empirically, our LeJEPA sweeps train ConvNets on FashionMNIST and 3-stage ResNets on CIFAR-10 rather than ImageNet-scale ViTs across $\lambda$; evaluating pretrained I-JEPA and LeJEPA ViTs at native ImageNet resolution is an important next step.
+Moreover, spectral truncation ($S_{1:m}$) is not universal: while $\log\sigma_1$ rescues FashionMNIST OOD detection, it fails on natural RGB CIFAR-10 where crop and color-jitter augmentations decouple $\sigma_1(J_f)$ from semantic class density, and the ID-eigengap rule $m_{\mathrm{ID}}^*$ degrades at intermediate $\lambda \in [0.70, 0.94]$ when the largest gap lies inside the partially inverted band.
+
+For practitioners applying JEPA-SCORE, our results suggest four concrete checks:
+(1) monitor $\mathrm{tr}\,\mathrm{Cov}(z)$ alongside RankMe and audit for sign inversion using patch-shuffled ID controls (or $\tau_{\mathrm{audit}}$ in low-$d$ spaces);
+(2) use $M \ge 33$ Epps--Pulley half-grid knots (or folded $[0,3], M \ge 17$ under standard initialization) and scale gradient-clipping thresholds by $c_B$ under minibatch-$B$ scaling (Remark~\ref{rem:batch_d});
+(3) restrict top-$m$ singular-value truncation to low-complexity geometric-jitter settings, and default to pre-head ID-fitted Mahalanobis on natural RGB images and non-inverted ViTs; and
+(4) account for $1/\mathrm{std}(h)$ normalization scaling in GroupNorm and LayerNorm backbones by evaluating strictly on clean inputs rather than noise-perturbed views.
+
+\section{Conclusion}
+
+High RankMe and strong linear-probe accuracy do not ensure that JEPA-SCORE tracks data density.
+Under bounded characteristic-function Gaussianization, predictive invariance imposes a $1/p(x)$ slope ceiling controlled by $\rho_{\mathrm{inv}} = \frac{1-\lambda}{\lambda}(\sigma_{\mathrm{aug}}/\sigma_{\mathrm{mode}})^2$ across a wide Poincar\'e non-collapse window before global amplitude collapse ($\mathrm{tr}\,\mathrm{Cov}(z) \to 0$), whereas KL normalizing flows flatten without inverting.
+Auditing this phase boundary alongside augmentation geometry, quadrature spacing, per-sample normalization scaling, and observation noise clarifies both when Jacobian log-volume reflects density and when feature-space Mahalanobis is the safer choice.
+
+\clearpage
+\section*{Reproducibility, Ethics, and LLM Disclosure}
+\ificlrfinal
+Source code, unit tests, figure generators, and raw TSV ledgers are publicly available at \url{https://github.com/cango91/jepa-density-estimation} and are deterministic given the fixed random seeds and stratified split indices in Appendix~\ref{app:repro}.
+\else
+All experiment and plotting scripts (\path{scripts/run_synthetic.py}, \path{scripts/run_vision.py}, and \path{scripts/make_figures.py}), library modules (\path{src/jepa_score/}), unit tests (\path{tests/test_jepa_score.py}), and raw TSV ledgers (\path{results/}) are included in the anonymous supplementary material and are deterministic given the fixed random seeds and stratified split indices in Appendix~\ref{app:repro}.
+\fi
+This study uses only public, non-sensitive academic datasets (synthetic distributions, FashionMNIST, MNIST, KMNIST, CIFAR-10, CIFAR-100, and SVHN) and publicly released Meta DINOv2 checkpoints (\path{dinov2_vits14} and \path{dinov2_vitb14}), raising no human-subjects, privacy, or dual-use concerns; characterizing failure modes of OOD detectors supports safer deployment in reliability-critical systems.
+In accordance with ICLR policy on large language models, an LLM coding and research assistant (Gemini) was used to assist with code implementation, experiment execution, mathematical derivation checks, and prose editing; the authors verified every proof, implementation detail, citation, and empirical claim and take full responsibility for the contents of the paper.
+
+\bibliography{references}
+\bibliographystyle{iclr2027_conference}
+
+\clearpage
+\appendix
+
+\section{Proofs for Section~\ref{sec:theory}}
+\label{app:proof}
+
+\paragraph{Noisy-view vs.\ clean-anchor SIGReg expansion.}
+In Eq.~\eqref{eq:lejepa}, evaluating $\mathcal{L}_{\mathrm{SIGReg}}$ on noisy views $z^{(v)} = f(X + \epsilon^{(v)})$ ($\epsilon^{(v)} \sim \mathcal{N}(0, \sigma_{\mathrm{aug}}^2)$ in 1D) perturbs the slice characteristic function as
+\begin{equation}
+\varphi_{f(X + \epsilon)}(t) = \mathbb{E}_p\!\left[e^{it f(X)}\!\left(1 + \frac{\sigma_{\mathrm{aug}}^2}{2}\bigl(it f''(X) - t^2 f'(X)^2\bigr)\right)\right] + O(\sigma_{\mathrm{aug}}^4),
+\end{equation}
+which introduces an $O(\lambda\sigma_{\mathrm{aug}}^2)$ term inside $\mathcal{L}_{\mathrm{SIGReg}}$ alongside the $O((1-\lambda)\sigma_{\mathrm{aug}}^2)$ Dirichlet energy from $\mathcal{L}_{\mathrm{pred}}$.
+Hence $\mathcal{J}_{\mathrm{SIGReg}}[f]$ in Eq.~\eqref{eq:1d_functional} matches Eq.~\eqref{eq:lejepa} up to $O(\sigma_{\mathrm{aug}}^4)$ when $\mathcal{L}_{\mathrm{SIGReg}}$ acts on clean anchors $f(X)$, and up to relative error $O(\frac{\lambda}{1-\lambda})$ when $\mathcal{L}_{\mathrm{SIGReg}}$ acts on noisy views in the joint small-noise, strong-invariance limit ($\sigma_{\mathrm{aug}} \to 0$, $\lambda \to 0$ with $\frac{1-\lambda}{\lambda}\sigma_{\mathrm{aug}}^2$ fixed).
+
+\begin{proof}[Proof of Proposition~\ref{prop:ceiling}]
+\emph{Part 1 (Slope ceiling).}
+Let $\delta f \in C_c^\infty(\mathbb{R})$ be a smooth compactly supported perturbation of a stationary point $f^*$.
+Integrating the Dirichlet variation by parts gives
+\begin{equation}
+\delta\!\left(\frac{1}{2}\int_{\mathbb{R}} p(x)\,f'(x)^2\,dx\right)
+= \int_{\mathbb{R}} p(x)\,f'(x)\,(\delta f)'(x)\,dx
+= -\int_{\mathbb{R}} \frac{d}{dx}\bigl[p(x)\,f'(x)\bigr]\,\delta f(x)\,dx.
+\end{equation}
+For the symmetric Epps--Pulley functional $\mathcal{D}_{\mathrm{EP}}[f] = 2\int_0^{t_{\max}} w(t)|\varphi(t) - \varphi_0(t)|^2\,dt$, where $\varphi(t) = \int_{\mathbb{R}} p(x) e^{it f(x)}\,dx$, we have $\delta \varphi(t) = \int_{\mathbb{R}} p(x)(it)e^{it f(x)}\delta f(x)\,dx$.
+Using $\delta |\varphi(t) - \varphi_0(t)|^2 =$ $2\,\mathrm{Re}\bigl[(\overline{\varphi(t)} - \varphi_0(t))\,\delta\varphi(t)\bigr]$ and Fubini's theorem yields
+\begin{align}
+\delta \mathcal{D}_{\mathrm{EP}}[f]
+&= \int_{\mathbb{R}} p(x)\,\delta f(x) \left(4\int_0^{t_{\max}} t\,w(t)\,\mathrm{Re}\!\left[i\,(\overline{\varphi(t)} - \varphi_0(t))\,e^{it f(x)}\right] dt\right) dx \nonumber\\
+&= \int_{\mathbb{R}} p(x)\,\Psi_f\bigl(f(x)\bigr)\,\delta f(x)\,dx,
+\end{align}
+where $\Psi_f(z) = -4\int_0^{t_{\max}} t\,w(t)\,\mathrm{Im}\bigl[(\overline{\varphi(t)} - \varphi_0(t))e^{itz}\bigr]dt$.
+Setting $\delta \mathcal{J}_{\mathrm{SIGReg}}[f^*] = 0$ for all $\delta f \in C_c^\infty(\mathbb{R})$ gives the Euler--Lagrange ODE
+\begin{equation}
+\frac{d}{dx}\bigl[p(x)\,f^{*\prime}(x)\bigr] = \frac{\lambda}{(1-\lambda)\,\sigma_{\mathrm{aug}}^2}\,p(x)\,\Psi_{f^*}\bigl(f^*(x)\bigr).
+\end{equation}
+Integrating over $(-\infty, x]$ using $\lim_{u \to -\infty} p(u)f^{*\prime}(u) = 0$ gives Eq.~\eqref{eq:el_sigreg}, and integrating over $[x, +\infty)$ using $\lim_{u \to +\infty} p(u)f^{*\prime}(u) = 0$ gives $p(x)f^{*\prime}(x) = -\frac{\lambda}{(1-\lambda)\sigma_{\mathrm{aug}}^2}\int_x^{\infty} p(u)\Psi_{f^*}(f^*(u))\,du$.
+Since $|\overline{\varphi(t)} - \varphi_0(t)| \le 2$ and $w(t) = e^{-t^2/2}$,
+\begin{equation}
+\bigl|\Psi_f(z)\bigr| \;\le\; 8\int_0^{t_{\max}} t\,e^{-t^2/2}\,dt \;=\; 8\bigl(1 - e^{-t_{\max}^2/2}\bigr) \;<\; 8.
+\end{equation}
+Bounding the left- and right-tail integrals by $8 F_p(x)$ and $8(1 - F_p(x))$ yields Eq.~\eqref{eq:slope_bound}, and $\min(F_p, 1 - F_p) \le \frac{1}{2}$ gives the global $4/p(x)$ ceiling.
+
+\emph{Part 2 (Poincar\'e non-collapse window).}
+First note that among constant maps $f \equiv c$, $|e^{itc} - \varphi_0(t)|^2 = 1 - 2\varphi_0(t)\cos(tc) + \varphi_0(t)^2 \ge (1 - \varphi_0(t))^2$, with strict inequality for $c \ne 0$; thus $f \equiv 0$ uniquely minimizes $\mathcal{J}_{\mathrm{SIGReg}}$ among constants.
+For any smooth zero-mean perturbation $g$ ($\int p g = 0$, $\mathrm{Var}_p(g) = \int p g^2 > 0$), expanding $\varphi_{\epsilon g_\# p}(t) = 1 - \frac{1}{2}\epsilon^2 t^2 \mathrm{Var}_p(g) + O(\epsilon^3)$ gives $|\varphi_{\epsilon g_\# p}(t) - \varphi_0(t)|^2 = (1 - \varphi_0(t))^2 - \epsilon^2 t^2(1 - \varphi_0(t))\mathrm{Var}_p(g) + O(\epsilon^4)$, whence
+\begin{equation}
+\mathcal{J}_{\mathrm{SIGReg}}[\epsilon g] - \mathcal{J}_{\mathrm{SIGReg}}[0] = \frac{\epsilon^2}{2}\!\left[(1-\lambda)\sigma_{\mathrm{aug}}^2 \int_{\mathbb{R}} p(x)g'(x)^2\,dx \;-\; 4\lambda C_{t_{\max}}\,\mathrm{Var}_p(g)\right] + O(\epsilon^4).
+\end{equation}
+Whenever $\frac{(1-\lambda)\sigma_{\mathrm{aug}}^2}{\lambda} < \frac{4 C_{t_{\max}}}{C_{\mathrm{P}}(p)}$, choosing $g$ near the Poincar\'e infimum makes the bracket strictly negative, so $\inf_f \mathcal{J}_{\mathrm{SIGReg}}[f] < \mathcal{J}_{\mathrm{SIGReg}}[0] \le \mathcal{J}_{\mathrm{SIGReg}}[c]$ for every constant $c$.
+Conversely, for any $f \in H^1(p)$ with $\mathrm{Var}_p(f) > 0$, let $X, X' \stackrel{\mathrm{i.i.d.}}{\sim} p$.
+Using $1 - |\varphi(t)|^2 = \mathbb{E}[1 - \cos(t(f(X)-f(X')))] \le \frac{t^2}{2}\mathbb{E}[(f(X)-f(X'))^2] = t^2\mathrm{Var}_p(f)$ and $2\varphi_0(t)(1 - \mathrm{Re}\,\varphi(t)) \ge 0$, we obtain the exact global bound
+\begin{equation}
+|\varphi_{f_\# p}(t) - \varphi_0(t)|^2 - (1 - \varphi_0(t))^2 = \bigl(|\varphi_{f_\# p}(t)|^2 - 1\bigr) + 2\varphi_0(t)\bigl(1 - \mathrm{Re}\,\varphi_{f_\# p}(t)\bigr) \;\ge\; -t^2\,\mathrm{Var}_p(f).
+\end{equation}
+Integrating against $2\lambda w(t)$ and applying $\int p(f')^2\,dx \ge C_{\mathrm{P}}(p)\,\mathrm{Var}_p(f)$ yields
+\begin{equation}
+\mathcal{J}_{\mathrm{SIGReg}}[f] - \mathcal{J}_{\mathrm{SIGReg}}[0] \;\ge\; \frac{1}{2}\!\left[(1-\lambda)\sigma_{\mathrm{aug}}^2 C_{\mathrm{P}}(p) - 4\lambda \tilde{C}_{t_{\max}}\right]\mathrm{Var}_p(f),
+\end{equation}
+which is strictly positive whenever $\frac{(1-\lambda)\sigma_{\mathrm{aug}}^2}{\lambda} > \frac{4\tilde{C}_{t_{\max}}}{C_{\mathrm{P}}(p)}$, making $f^* \equiv 0$ the unique global minimizer.
+\end{proof}
+
+\begin{proof}[Proof of Corollary~\ref{cor:scaling}]
+Under $X' = s X$ and $g_v'(x') = s\,g_v(x'/s)$, define $f_s(x') = f(x'/s)$.
+Then $f_s(g_v'(s X)) = f(g_v(X))$ has the exact same joint law across views as $f(g_v(X))$, so $\mathcal{L}_{\mathrm{pred}}(f_s) = \mathcal{L}_{\mathrm{pred}}(f)$ and $\mathcal{L}_{\mathrm{SIGReg}}(f_s) =$ $\mathcal{L}_{\mathrm{SIGReg}}(f)$.
+By the chain rule, $J_{f_s}(x') = s^{-1} J_f(x'/s)$, so $s_{\mathrm{vol}}^{(f_s)}(s x) = s_{\mathrm{vol}}^{(f)}(x) - r\log s$ while $\log p'(s x) = \log p(x) - D\log s$.
+Constant additive shifts preserve Spearman rank correlation and ROC curves identically.
+\end{proof}
+
+\begin{proof}[Proof of Proposition~\ref{prop:kl}]
+For a smooth strictly increasing diffeomorphism $f$ ($f' > 0$), $q(z) = p(x)/f'(x)$ and $\mathrm{KL}(f_\# p \,\|\, \mathcal{N}(0, 1)) = \int_{\mathbb{R}} p(x)(\frac{1}{2}f(x)^2 - \log f'(x))\,dx + \mathrm{const}$.
+Stationarity of $\mathcal{J}_{\mathrm{KL}}[f] = \frac{1-\lambda}{2}\sigma_{\mathrm{aug}}^2 \int p(f')^2\,dx + \lambda\,\mathrm{KL}(f_\# p \,\|\, \mathcal{N}(0,1))$ gives
+\begin{equation}
+\lambda\,p(x)\,f(x) = \frac{d}{dx}\!\left[p(x)\!\left((1-\lambda)\sigma_{\mathrm{aug}}^2 f'(x) - \frac{\lambda}{f'(x)}\right)\right].
+\end{equation}
+Dividing by $\lambda$, setting $\eta = \frac{1-\lambda}{\lambda}\sigma_{\mathrm{aug}}^2$, and integrating over $(-\infty, x]$ under the tail boundary condition $\lim_{|u|\to\infty} p(u)(\eta f'(u) - 1/f'(u)) = 0$ yields $p(x)(\eta f'(x) - 1/f'(x)) = -M(x)$ with $M(x) = -\int_{-\infty}^x p(u)f(u)\,du$ (well-defined since $\mathbb{E}_p[|X|] < \infty$ and $0 < f' < \eta^{-1/2}$ imply $\mathbb{E}_p[|f(X)|] < \infty$).
+Shift stationarity ($\delta f \equiv 1$, or letting $x \to +\infty$ in the boundary condition) gives $\int_{\mathbb{R}} p(u)f(u)\,du = 0$; since $f$ is strictly increasing, $f(u)$ crosses zero once from negative to positive, so $M(x) > 0$ for all $x \in \mathbb{R}$ ($M(\pm\infty) = 0$).
+Solving $\eta p (f')^2 + M f' - p = 0$ for $f' > 0$ gives Eq.~\eqref{eq:kl_slope}, and $M(x) > 0 \implies f_{\mathrm{KL}}^{*\prime}(x) < \frac{2p}{\sqrt{4\eta p^2}} = \frac{1}{\sqrt{\eta}}$.
+
+For $p = \mathcal{N}(0, \sigma^2)$, substituting $f(x) = c x$ gives $M(x) = c\,\sigma^2 p(x)$, and $\eta c^2 + \sigma^2 c^2 - 1 = 0 \implies c = (\eta + \sigma^2)^{-1/2}$, an exact global solution with constant slope across $\mathbb{R}$.
+For general $p > 0$ with $\mathbb{E}_p[|X|] < \infty$, write $f_{\mathrm{KL}}^*(x) = \eta^{-1/2} g_\eta(x)$ and $M(x) = \eta^{-1/2}\tilde{M}_\eta(x)$ with $\tilde{M}_\eta(x) = -\int_{-\infty}^x p(u)g_\eta(u)\,du > 0$.
+Because $0 < g_\eta'(x) < 1$ and $\mathbb{E}_p[g_\eta(X)] = 0$, $|g_\eta(x)| = |\mathbb{E}_p[g_\eta(x) - g_\eta(X)]| \le \mathbb{E}_p[|x - X|] \le |x| + \mathbb{E}_p[|X|]$, whence
+\begin{equation}
+0 \;<\; \tilde{M}_\eta(x) \;\le\; \int_{\mathbb{R}} p(u)\,|g_\eta(u)|\,du \;\le\; 2\,\mathbb{E}_p[|X|] \;<\; \infty
+\end{equation}
+uniformly in $\eta$ and $x$, so $0 < M(x) \le 2\eta^{-1/2}\mathbb{E}_p[|X|]$.
+Substituting $M = \eta^{-1/2}\tilde{M}_\eta$ into Eq.~\eqref{eq:kl_slope} gives
+\begin{equation}
+f_{\mathrm{KL}}^{*\prime}(x) = \frac{2\,p(x)}{\eta^{-1/2}\tilde{M}_\eta(x) + \sqrt{\eta^{-1}\tilde{M}_\eta(x)^2 + 4\eta\,p(x)^2}}.
+\end{equation}
+At any fixed $x$ ($p(x) > 0$), taking $\eta \to \infty$ forces $\eta p(x)^2 \gg \tilde{M}_\eta(x)^2$ since $\tilde{M}_\eta(x) \le 2\mathbb{E}_p[|X|]$, and Taylor expansion in $\frac{\tilde{M}_\eta}{2\eta p}$ yields $f_{\mathrm{KL}}^{*\prime}(x) = \frac{1}{\sqrt{\eta}}\bigl(1 - \frac{\tilde{M}_\eta(x)}{2\eta p(x)} + O((\eta p)^{-2})\bigr)$, linearizing globally toward $1/\sqrt{\eta}$ from below.
+Conversely, at fixed $\eta$ in deep inter-mode valleys or tails where $p(x) \ll \tilde{M}_\eta(x)/\sqrt{\eta}$ (the intermediate window $1 \ll \eta \ll \tilde{M}_\eta(x)^2/p(x)^2$), $f_{\mathrm{KL}}^{*\prime}(x) = \frac{\sqrt{\eta}\,p(x)}{\tilde{M}_\eta(x)}\bigl(1 + O(\eta p(x)^2/\tilde{M}_\eta(x)^2)\bigr)$, which increases with $p(x)$ and decays as $p(x) \to 0$.
+\end{proof}
+
+\section{Experimental Details and Reproducibility}
+\label{app:repro}
+
+Table~\ref{tab:repro} summarizes every architecture, optimizer schedule, SIGReg discretization, and evaluation split used across the paper.
+Multi-seed experiments report unbiased sample standard deviations ($\mathrm{ddof}=1$ across $S$ training seeds), whereas single-checkpoint pretrained ViT evaluations report 200-bootstrap standard errors across test examples.
+
+\begin{table}[htb]
+\centering
+\caption{\textbf{Hyperparameter, architecture, and statistical summary across all experiments.}}
+\label{tab:repro}
+\scriptsize
+\setlength{\tabcolsep}{3.0pt}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{2.25cm}>{\raggedright\arraybackslash}p{2.65cm}>{\raggedright\arraybackslash}p{2.95cm}>{\raggedright\arraybackslash}p{2.65cm}>{\raggedright\arraybackslash}p{2.55cm}@{}}
+\toprule
+Experiment & Architecture & Training & SIGReg / Views & Evaluation \\
+\midrule
+Scale $2\times 2$ (\texttt{run\_synthetic}) & 3-block ResMLP ($128$w, SiLU), $D=4, d=4$ & 1000 steps, AdamW ($\mathrm{wd} \in \{0, 10^{-4}\}$), init $W_1/s$ vs.\ $W_1$, lr $2\times 10^{-3}$ & $K=96$, $M=33$, $t_{\max}=3$, $\sigma_{\mathrm{aug}} \in [0.02, 0.22] \times s$ & Exact 4D SVD, $n=1000$, 3 seeds (42--44), $\mathrm{ddof}=1$ \\
+\midrule
+KL \& Poincar\'e (\texttt{run\_synthetic}) & 6-layer RealNVP4D \& 3-block ResMLP ($D=4, d=4$) & 1000 steps, AdamW ($\mathrm{wd}=0$), lr $2\times 10^{-3}$, bs 256 & Exact $\frac{1}{4}\mathrm{KL}$ vs.\ SIGReg ($M=33$), $\rho_{\mathrm{inv}} \in [10^{-3}, 999]$ & Exact $\log|\det J_f|$, RankMe \& $\mathrm{tr}\,\mathrm{Cov}(z)$, 3 seeds \\
+\midrule
+\texttt{spiral8} sweep (\texttt{run\_synthetic}) & 3-block ResMLP ($128$w, SiLU), $D=8, d=4, d_{\mathrm{int}}=1$ & 1200 steps, AdamW ($\mathrm{wd}=10^{-4}$), lr $2\times 10^{-3}$, bs 256 & $K=96$, $M=33$, $\sigma_{\mathrm{aug}}=0.10$, $\lambda \in [0.05, 0.85]$ & Exact $4 \times 8$ SVD, $n=1000$, 3 seeds (42--44), $\mathrm{ddof}=1$ \\
+\midrule
+Nyquist audit (\texttt{run\_synthetic}) & Direct $Z \in \mathbb{R}^{512 \times 4}$ \& ResMLP ($1\times, 8\times, 16\times$ out init) & 400 steps (Direct, lr $0.2$) \& 500 steps (ResMLP, lr $3\times 10^{-3}$, $\mathrm{wd}=0$) & $M \in \{9,17,33,65\}$, $t_{\max} \in \{3, 5\}$, $\lambda \in \{0.8, 1.0\}$ & 3 seeds (42--44), $\max|z|$, escaped $|z|>6$, CovErr \\
+\midrule
+FashionMNIST (\texttt{run\_vision}) & SmoothConv: $1 \to 32 \to 64 \to 128$, SiLU, $2048 \to 256 \to 32$ & 4500 steps (19.2 ep), 5\% warmup + cosine, lr $2\times 10^{-3}$, bs 256 & $K=256$, $M=33$, flip, $\pm 12^\circ$, $\pm 10\%$ shift, $\pm 12\%$ scale, $\sigma=0.08$ & Stratified $n=1000$/set, 5 seeds (42--46), $\mathrm{LP}_{32/256/2048}$, Maha \\
+\midrule
+Norm $2\times 2$ (\texttt{run\_vision}) & Plain-3 vs.\ GN-3 \& PlainRes-6 vs.\ PreLN-6 ($d=32$) & 4500 steps at $\lambda=0.94$, 5\% warmup + cosine & Same SSL views as FashionMNIST & Stratified $n=1000$/set + $2\times/0.5\times$ shift, 3 seeds \\
+\midrule
+CIFAR-10 ResNet (\texttt{run\_vision}) & 3-stage SmoothCIFARResNet ($64 \to 128 \to 256$, $512 \to 32$) & 2000 steps, 5\% warmup + cosine, lr $2.5\times 10^{-3}$, bs 256 & Crop $[0.45, 1.0]$, HFlip, ColorJitter, Grayscale, $\sigma=0.04$, $B\times$ clip test & Stratified $n=1000$/set, Full-32, Top-1/4, $m_{\mathrm{ID}}^*$, Maha, 3 seeds \\
+\midrule
+Frozen DINOv2 (\texttt{run\_vision}) & \texttt{dinov2\_vits14} ($d=384$) \& \texttt{dinov2\_vitb14} ($d=768$), $98^2$ & Frozen LVD-142M weights (\path{facebookresearch/dinov2}) & $\sigma_{\mathrm{obs}} \in \{0, 0.05, 0.1,$ $0.2, 0.3, 0.4\}$ (norm.; $\approx 0.225\sigma_{\mathrm{obs}}$) & Stratified $n=500$/set, 16-probe VJP, $\log\sigma_1(U^\top J_f)$, Maha, 200-boot SE \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Synthetic datasets.}
+\texttt{AnisotropicGMM} ($D=4$) is a six-component Gaussian mixture with normalized weights $0.28, 0.24, 0.18, 0.14, 0.09, 0.07$, base scales $0.22, 0.28, 0.55, 0.65, 1.15, 1.40$, random orthogonal covariance rotations with geometrically spaced eigenvalues, and its two sharpest modes centered at $(\pm 1.6, 0, 0, 0)$.
+\texttt{NoisySpiralManifold} (\texttt{spiral8}, $D=8$) maps a 1D three-mode Gaussian mixture---weights $0.45, 0.35, 0.20$, means $1.2, 3.6, 5.2$, and standard deviations $0.28, 0.55, 1.05$---onto the smooth 4D curve $u \mapsto (r\cos 1.3u, r\sin 1.3u, 0.7\cos 0.55u, 0.45u - 1.2)$ with radius $r = 0.6 + 0.35u$, embedded orthogonally into $\mathbb{R}^8$ with isotropic ambient noise $\sigma = 0.18$.
+Exact marginal $\log p(x)$ is evaluated via 1600-point trapezoidal quadrature over $u \in [-2.0, 9.5]$.
+
+\paragraph{Stratified splits, complexity-matched controls, and singular-value clamping.}
+All vision evaluations draw deterministic class-stratified test subsets (\texttt{seed=2027}) across the full test splits.
+Grayscale $28\times 28$ datasets (FashionMNIST, MNIST, KMNIST) and in-domain CIFAR-10 $32\times 32$ inputs are scaled linearly to $[-1, 1]$.
+To separate manifold density from cross-dataset pixel complexity \citep{nalisnick2019deep,serra2020input}, \texttt{PatchShuf} permutes a $4 \times 4$ grid of non-overlapping patches ($7 \times 7$ on FashionMNIST, $8 \times 8$ on CIFAR-10), preserving every image's pixel histogram, mean, standard deviation, and $L_2$ norm while breaking global object geometry.
+Across all exact SVD and sketched VJP evaluators (\path{src/jepa_score/jacobian.py}), singular values are floored via \texttt{sv.clamp\_min(1e-6)} with zero relative rank dropping, matching Listing~1 of \citet{balestriero2025gaussian}.
+RGB images for DINOv2 (CIFAR-10, CIFAR-100, SVHN, \texttt{CIFAR10-PatchShuf}, and 3-channel repeated MNIST) are bilinearly resized to $98 \times 98$ ($7\times 7$ patch grid for patch size 14) and ImageNet-normalized ($\mathrm{std} \approx (0.229, 0.224, 0.225)$) before adding Gaussian noise $\mathcal{N}(0, \sigma_{\mathrm{obs}}^2 I)$, so $\sigma_{\mathrm{obs}} = 0.30$ corresponds to $\approx 0.068$ in $[0, 1]$ pixel units.
+
+\end{document}

@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""Compile double-blind (`paper/main.pdf`) and optional preprint (`paper/preprint.pdf`) builds."""
+
+from __future__ import annotations
+
+import argparse
+import re
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+from export_openreview_bundle import FORBIDDEN_BLIND_TOKENS, export_blind_zip
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+PAPER_DIR = REPO_ROOT / "paper"
+
+
+def compile_in_dir(work_dir: Path) -> str:
+    for cmd in (
+        ["pdflatex", "-interaction=nonstopmode", "main.tex"],
+        ["bibtex", "main"],
+        ["pdflatex", "-interaction=nonstopmode", "main.tex"],
+        ["pdflatex", "-interaction=nonstopmode", "main.tex"],
+        ["pdflatex", "-interaction=nonstopmode", "main.tex"],
+    ):
+        proc = subprocess.run(cmd, cwd=work_dir, capture_output=True, text=True)
+        if proc.returncode != 0:
+            raise RuntimeError(f"Command {' '.join(cmd)} failed:\n{proc.stdout[-1500:]}\n{proc.stderr[-1500:]}")
+    return (work_dir / "main.log").read_text(encoding="utf-8", errors="replace")
+
+
+def check_log_clean(log_text: str, label: str) -> None:
+    bad = [
+        line
+        for line in log_text.splitlines()
+        if re.search(r"(^!|LaTeX Warning|Package .* Warning|Overfull \\hbox|Underfull \\hbox)", line)
+    ]
+    if bad:
+        raise RuntimeError(f"{label} build produced LaTeX warnings/hbox issues:\n" + "\n".join(bad[:25]))
+
+
+def build_pdf(preprint: bool, out_pdf: Path) -> None:
+    with tempfile.TemporaryDirectory(prefix="jepa_paper_") as tmp:
+        tmp_dir = Path(tmp)
+        shutil.copytree(PAPER_DIR / "figures", tmp_dir / "figures")
+        for fname in ("math_commands.tex", "iclr2027_conference.sty", "iclr2027_conference.bst", "references.bib"):
+            shutil.copy2(PAPER_DIR / fname, tmp_dir / fname)
+
+        tex = (PAPER_DIR / "main.tex").read_text(encoding="utf-8")
+        if preprint:
+            tex, n_sub = re.subn(
+                r"^%\s*\\iclrfinalcopy\b",
+                r"\\iclrfinalcopy",
+                tex,
+                count=1,
+                flags=re.MULTILINE,
+            )
+            if n_sub != 1:
+                raise RuntimeError("Expected commented `% \\iclrfinalcopy` in paper/main.tex")
+        else:
+            if re.search(r"^\s*\\iclrfinalcopy\b", tex, flags=re.MULTILINE):
+                raise RuntimeError("paper/main.tex must keep `% \\iclrfinalcopy` commented for blind default")
+
+        (tmp_dir / "main.tex").write_text(tex, encoding="utf-8")
+        log_text = compile_in_dir(tmp_dir)
+        check_log_clean(log_text, "preprint" if preprint else "double-blind")
+        shutil.copy2(tmp_dir / "main.pdf", out_pdf)
+
+    if shutil.which("pdftotext"):
+        p10 = subprocess.check_output(["pdftotext", "-f", "10", "-l", "10", str(out_pdf), "-"], text=True)
+        p10_compact = re.sub(r"\s+", "", p10).upper()
+        if "REPRODUCIBILITY,ETHICS,ANDLLMDISCLOSURE" not in p10_compact or "6CONCLUSION" in p10_compact:
+            raise RuntimeError(f"{out_pdf.name} exceeded 9.0-page main body limit! Page 10 text:\n{p10[:400]}")
+        if not preprint:
+            txt = subprocess.check_output(["pdftotext", str(out_pdf), "-"], text=True)
+            for token in FORBIDDEN_BLIND_TOKENS:
+                if token.lower() in txt.lower():
+                    raise RuntimeError(f"Anonymity leak in rendered {out_pdf.name}: {token!r}")
+
+    mode = "preprint" if preprint else "double-blind"
+    print(f"Built clean {mode} PDF: {out_pdf} ({out_pdf.stat().st_size // 1024} KB, 0 warnings/hbox)")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--preprint", action="store_true", help="Also build non-anonymous paper/preprint.pdf")
+    parser.add_argument("--bundle", action="store_true", help="Also export paper/iclr2027_anonymous_source.zip")
+    args = parser.parse_args()
+
+    build_pdf(preprint=False, out_pdf=PAPER_DIR / "main.pdf")
+    if args.preprint:
+        build_pdf(preprint=True, out_pdf=PAPER_DIR / "preprint.pdf")
+    if args.bundle:
+        export_blind_zip(PAPER_DIR / "iclr2027_anonymous_source.zip")
+
+
+if __name__ == "__main__":
+    main()
