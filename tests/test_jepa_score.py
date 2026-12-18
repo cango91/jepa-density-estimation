@@ -1,4 +1,4 @@
-"""Behavioural tests for SIGReg, exact densities, Jacobian evaluators, and complexity controls."""
+"""Behavioral tests for SIGReg, exact densities, Jacobian evaluators, and complexity controls."""
 
 from __future__ import annotations
 
@@ -12,24 +12,42 @@ from jepa_score import (
     AnisotropicGMM,
     BackboneFeatureModule,
     CIFARResNet18,
+    CIFARViTTiny,
     NoisySpiralManifold,
     RealNVP4D,
     ScaledDataset,
     SmoothConvEncoder,
     SmoothResidualEncoder,
     covariance_error,
+    eval_vit_vjp_spectrum,
     evaluate_exact_image_jacobians,
     evaluate_exact_jacobians,
     evaluate_vjp_sketch,
+    exact_sv_and_z,
     fit_knn_scorer,
     fit_mahalanobis_scorer,
     lejepa_loss,
+    make_orthonormal_probes,
     make_patch_shuffled,
     rankme,
     select_id_eigengap_m,
     sigreg_epps_pulley,
     stratified_indices,
 )
+
+
+class _TinyImageEncoder(torch.nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.emb_dim = 4
+        self.proj = torch.nn.Linear(4, 4)
+        with torch.no_grad():
+            weight = torch.eye(4) + 0.03 * torch.arange(1, 17, dtype=torch.float32).reshape(4, 4)
+            self.proj.weight.copy_(weight)
+            self.proj.bias.copy_(torch.linspace(-0.2, 0.2, 4))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return torch.tanh(self.proj(x.flatten(1)))
 
 
 def test_sigreg_separates_standard_normal_from_collapsed():
@@ -54,6 +72,16 @@ def test_lejepa_loss_gradients_are_finite():
     assert z_views.grad is not None
     assert torch.isfinite(z_views.grad).all()
     assert diag["total"] > 0.0
+
+
+def test_lejepa_two_view_prediction_has_quarter_pairwise_reduction():
+    """Two-view prediction loss equals one quarter of the mean squared view difference."""
+    torch.manual_seed(0)
+    z1 = torch.tensor([[0.2, -0.4], [1.0, 0.5]])
+    z2 = torch.tensor([[0.8, 0.1], [-0.3, 0.7]])
+    _, diag = lejepa_loss(torch.stack([z1, z2]), lam=0.0, num_slices=4, num_knots=3)
+    expected = (z1 - z2).pow(2).mean().item() / 4.0
+    assert math.isclose(diag["pred"], expected, rel_tol=1e-6, abs_tol=1e-7)
 
 
 def test_synthetic_densities_normalized_and_tail_ordered():
@@ -164,6 +192,29 @@ def test_realnvp4d_exact_logdet_matches_autodiff_jacobian():
         assert torch.allclose(ld_analytic[i], ld_exact, atol=1e-5)
 
 
+def test_kl_clean_gaussian_slope_satisfies_stationarity():
+    """The clean-Gaussian KL slope (eta+sigma^2)^(-1/2) satisfies integrated stationarity."""
+    eta, sigma2, x = 2.5, 0.75, 0.3
+    slope = (eta + sigma2) ** -0.5
+    density = math.exp(-0.5 * x * x / sigma2) / math.sqrt(2.0 * math.pi * sigma2)
+    m_val = slope * sigma2 * density
+    residual = density * (eta * slope - 1.0 / slope) + m_val
+    assert math.isclose(residual, 0.0, abs_tol=1e-12)
+
+
+def test_kl_valley_slope_matches_r2_expansion():
+    """The KL valley slope agrees with its 1-R^2 expansion up to O(R^4)."""
+    eta, density, m_tilde = 2.0, 0.004, 0.8
+    r_val = eta * density / m_tilde
+    m_val = m_tilde / math.sqrt(eta)
+    exact = 2.0 * density / (m_val + math.sqrt(m_val * m_val + 4.0 * eta * density * density))
+    leading = math.sqrt(eta) * density / m_tilde
+    expanded = leading * (1.0 - r_val * r_val)
+    fourth_order = (exact / leading - (1.0 - r_val * r_val)) / r_val**4
+    assert math.isclose(exact, expanded, rel_tol=3e-8)
+    assert math.isclose(fourth_order, 2.0, rel_tol=1e-3)
+
+
 def test_image_jacobian_and_vjp_sketch_match_at_full_probe_count():
     """Full-rank orthonormal VJP sketch (m = d) equals exact image JEPA-SCORE."""
     torch.manual_seed(14)
@@ -172,6 +223,53 @@ def test_image_jacobian_and_vjp_sketch_match_at_full_probe_count():
     ev_exact = evaluate_exact_image_jacobians(enc, imgs, sv_floor=1e-6)
     ev_vjp_full = evaluate_vjp_sketch(enc, imgs, num_probes=8, seed=0, sv_floor=1e-6)
     assert np.allclose(ev_exact.jepa_score, ev_vjp_full.jepa_score, atol=1e-4, rtol=1e-4)
+
+
+def test_vjp_sketch_shared_probes_are_batch_and_order_invariant():
+    """Shared VJP probes make m<d scores invariant to batching, order, and repeated construction."""
+    torch.manual_seed(4)
+    model = _TinyImageEncoder()
+    imgs = torch.randn(6, 1, 2, 2)
+    perm = torch.tensor([4, 0, 5, 2, 1, 3])
+    seed = 19
+    u1 = make_orthonormal_probes(4, 2, seed)
+    u2 = make_orthonormal_probes(4, 2, seed)
+    assert torch.equal(u1, u2)
+    assert torch.allclose(u1.T @ u1, torch.eye(2), atol=1e-6)
+
+    base = evaluate_vjp_sketch(model, imgs, num_probes=2, chunk_size=6, seed=seed)
+    chunked = evaluate_vjp_sketch(model, imgs, num_probes=2, chunk_size=2, probes=u1)
+    reordered = evaluate_vjp_sketch(model, imgs[perm], num_probes=2, chunk_size=4, probes=u2)
+    for name in ("z", "jepa_score", "cov_score"):
+        expected = getattr(base, name)
+        np.testing.assert_allclose(getattr(chunked, name), expected, rtol=2e-5, atol=2e-6)
+        np.testing.assert_allclose(getattr(reordered, name), expected[perm.numpy()], rtol=2e-5, atol=2e-6)
+
+
+def test_vit_vjp_shared_probes_are_batch_and_order_invariant():
+    """Shared ViT VJP probes stabilize m<d spectra and preserve full-rank SVD equivalence."""
+    torch.manual_seed(8)
+    model = _TinyImageEncoder()
+    imgs = torch.randn(6, 1, 2, 2)
+    perm = torch.tensor([4, 0, 5, 2, 1, 3])
+    seed = 23
+    u1 = make_orthonormal_probes(4, 2, seed)
+    u2 = make_orthonormal_probes(4, 2, seed)
+
+    base_z, base_sv = eval_vit_vjp_spectrum(model, imgs, num_probes=2, batch_size=6, seed=seed)
+    chunk_z, chunk_sv = eval_vit_vjp_spectrum(model, imgs, num_probes=2, batch_size=2, probes=u1)
+    perm_z, perm_sv = eval_vit_vjp_spectrum(model, imgs[perm], num_probes=2, batch_size=4, probes=u2)
+    np.testing.assert_allclose(chunk_z, base_z, rtol=2e-5, atol=2e-6)
+    np.testing.assert_allclose(chunk_sv, base_sv, rtol=2e-5, atol=2e-6)
+    np.testing.assert_allclose(perm_z, base_z[perm.numpy()], rtol=2e-5, atol=2e-6)
+    np.testing.assert_allclose(perm_sv, base_sv[perm.numpy()], rtol=2e-5, atol=2e-6)
+
+    exact_z, exact_sv = exact_sv_and_z(model, imgs, chunk_size=6)
+    full_z, full_sv = eval_vit_vjp_spectrum(
+        model, imgs, num_probes=4, batch_size=3, probes=make_orthonormal_probes(4, 4, seed)
+    )
+    np.testing.assert_allclose(full_z, exact_z, rtol=2e-5, atol=2e-6)
+    np.testing.assert_allclose(full_sv, exact_sv, rtol=2e-5, atol=2e-6)
 
 
 def test_patch_shuffle_preserves_pixel_moments_and_permutes_geometry():
@@ -234,3 +332,74 @@ def test_knn_and_mahalanobis_scorers_rank_in_distribution_above_outliers():
     maha = fit_mahalanobis_scorer(id_fit, reg=0.1, l2_normalize=False)
     assert float(np.mean(knn(id_eval))) > float(np.mean(knn(ood_far))) + 5.0
     assert float(np.mean(maha(id_eval))) > float(np.mean(maha(ood_far))) + 5.0
+
+
+def test_vjp_sketch_exhibits_strict_upward_jensen_bias_on_anisotropic_spectrum():
+    """Subspace VJP sketch E_U[s_VJP,m] strictly exceeds exact S_1:d on anisotropic spectra when m < d."""
+    d_dim, m_probes = 8, 2
+    model = torch.nn.Linear(d_dim, d_dim, bias=False)
+    with torch.no_grad():
+        model.weight.copy_(torch.diag(torch.tensor([8.0, 4.0, 2.0, 1.0, 0.25, 0.1, 0.04, 0.01])))
+    x = torch.zeros(1, d_dim)
+    _, sv_ex = exact_sv_and_z(model, x, chunk_size=1)
+    exact_score = float(np.log(sv_ex[0]).sum())
+    sketch_means = []
+    for sd in range(64):
+        u_m = make_orthonormal_probes(d_dim, m_probes, seed=sd)
+        _, sv_m = eval_vit_vjp_spectrum(model, x, num_probes=m_probes, batch_size=1, probes=u_m)
+        sketch_means.append(float(np.log(sv_m[0]).sum() * (d_dim / m_probes)))
+    assert float(np.mean(sketch_means)) > exact_score + 2.0
+
+
+def test_cifar_vit_tiny_bn_fusion_preserves_outputs_and_vjp_spectrum():
+    """Fusing projector BatchNorm1d in CIFARViTTiny preserves CLS features, head outputs, and VJP singular values."""
+    torch.manual_seed(19)
+    net = CIFARViTTiny(embed_dim=32, depth=2, num_heads=4, patch_size=4, img_size=16, proj_hidden=48, emb_dim=6)
+    net.train()
+    _ = net(torch.randn(16, 3, 16, 16))
+    net.eval()
+    fused = net.fused_eval_copy()
+
+    x = torch.randn(4, 3, 16, 16)
+    with torch.no_grad():
+        assert torch.allclose(net(x), fused(x), atol=1e-5)
+        assert torch.allclose(net.encode_features(x), fused.encode_features(x), atol=1e-5)
+    probes = make_orthonormal_probes(6, 6, seed=7)
+    z_raw, sv_raw = eval_vit_vjp_spectrum(net, x, num_probes=6, batch_size=4, probes=probes)
+    z_fus, sv_fus = eval_vit_vjp_spectrum(fused, x, num_probes=6, batch_size=4, probes=probes)
+    np.testing.assert_allclose(z_fus, z_raw, atol=1e-5, rtol=1e-4)
+    np.testing.assert_allclose(sv_fus, sv_raw, atol=1e-4, rtol=1e-4)
+
+
+def test_kl_nonasymptotic_two_sided_bounds_hold_across_all_scales():
+    """Proposition 2's non-asymptotic S_eta and R_eta inequalities hold strictly for all positive ratios."""
+    for s_val in (1e-3, 0.02, 0.25, 1.0, 4.0, 25.0):
+        f_s = 1.0 / (s_val + math.sqrt(1.0 + s_val * s_val))
+        assert (1.0 - s_val) < f_s < (1.0 - s_val + 0.5 * s_val * s_val)
+    for r_val in (0.02, 0.1, 0.25, 1.0, 1.35, 4.0, 25.0):
+        g_r = 2.0 / (1.0 + math.sqrt(1.0 + 4.0 * r_val * r_val))
+        assert (1.0 - r_val * r_val) < g_r < min(1.0, 1.0 - r_val * r_val + 2.0 * r_val**4)
+
+
+def test_schur_complement_integral_matches_subspace_logdet_gap():
+    """The positive-semidefinite integral of W_s^T (A + sI) W_s equals log det(U^T A U) - tr(U^T (log A) U)."""
+    a_mat = np.diag([9.0, 4.0, 1.5, 0.25])
+    u_mat = make_orthonormal_probes(4, 2, seed=5).numpy().astype(np.float64)
+    ua_u = u_mat.T @ a_mat @ u_mat
+    lhs = float(np.linalg.slogdet(ua_u)[1] - np.trace(u_mat.T @ np.diag(np.log(np.diag(a_mat))) @ u_mat))
+
+    # Gauss-Legendre on t in (0, 1) via s = t / (1 - t) integrates s in (0, inf) with ds = dt / (1 - t)^2.
+    nodes, weights = np.polynomial.legendre.leggauss(64)
+    t_vals = 0.5 * (nodes + 1.0)
+    w_vals = 0.5 * weights
+    rhs = 0.0
+    for t_pt, w_pt in zip(t_vals, w_vals):
+        s_val = t_pt / (1.0 - t_pt)
+        m_s = a_mat + s_val * np.eye(4)
+        m_inv = np.linalg.inv(m_s)
+        w_s = m_inv @ u_mat - u_mat @ np.linalg.inv(u_mat.T @ m_s @ u_mat)
+        quad = w_s.T @ m_s @ w_s
+        assert np.all(np.linalg.eigvalsh(quad) >= -1e-12)
+        rhs += float(np.trace(quad)) * w_pt / ((1.0 - t_pt) ** 2)
+    assert lhs > 0.1
+    assert math.isclose(lhs, rhs, rel_tol=1e-6, abs_tol=1e-7)

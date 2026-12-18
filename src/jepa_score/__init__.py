@@ -10,6 +10,7 @@ from jepa_score.jacobian import (
     evaluate_exact_jacobians,
     evaluate_vjp_sketch,
     exact_sv_and_z,
+    make_orthonormal_probes,
     select_id_eigengap_m,
 )
 from jepa_score.metrics import (
@@ -35,6 +36,7 @@ from jepa_score.models import (
     SmoothResidualEncoder,
 )
 from jepa_score.pretrained_vits import (
+    CIFARViTTiny,
     FeatureTapModule,
     PretrainedIJEPAViT,
     PretrainedLeJEPAViT,
@@ -51,6 +53,7 @@ __all__ = [
     "BNResBlock",
     "BackboneFeatureModule",
     "CIFARResNet18",
+    "CIFARViTTiny",
     "DensityDataset",
     "FeatureTapModule",
     "ImageScoreEval",
@@ -80,6 +83,7 @@ __all__ = [
     "load_dinov2_vit",
     "load_ijepa_vit_in1k",
     "load_lejepa_vit_in1k",
+    "make_orthonormal_probes",
     "make_patch_shuffled",
     "rankme",
     "sample_sd",

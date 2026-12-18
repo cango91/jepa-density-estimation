@@ -4,10 +4,15 @@
 from __future__ import annotations
 
 import argparse
+import concurrent.futures as cf
 import csv
 import math
+import os
 import time
 from pathlib import Path
+
+os.environ.setdefault("OMP_NUM_THREADS", "2")
+os.environ.setdefault("MKL_NUM_THREADS", "2")
 
 import numpy as np
 import torch
@@ -244,13 +249,57 @@ def write_tsv(path: Path, rows: list[dict[str, object]]) -> None:
         writer.writerows(rows)
 
 
-def run_phase_diagram() -> None:
-    print("\n=== [1/5] 2x2 Scale-Invariance Ablation on 4D AnisotropicGMM ===")
+def _eval_phase_cell(task: tuple[str, float, bool, float, float, float]) -> dict[str, object]:
+    mode_tag, wd, scale_init, sc, lam, a1 = task
+    torch.set_num_threads(int(os.environ.get("OMP_NUM_THREADS", "2")))
     base_ds = AnisotropicGMM(dim=4, seed=0)
-    base_mode = 0.22
+    ds = ScaledDataset(base_ds, scale=sc)
+    x_te = ds.sample(1000, np.random.default_rng(777))
+    lp_te = ds.log_prob(x_te)
+    aug = round(a1 * sc, 4)
+    mets = [
+        eval_resmlp(
+            train_resmlp(
+                ds,
+                lam=lam,
+                aug_sigma=aug,
+                weight_decay=wd,
+                input_scale_init=(sc if scale_init else 1.0),
+                seed=sd,
+            ),
+            x_te,
+            lp_te,
+        )
+        for sd in [42, 43, 44]
+    ]
+    rho_inv = ((1.0 - lam) / lam) * ((a1 / 0.22) ** 2)
+    return {
+        "mode": mode_tag,
+        "weight_decay": wd,
+        "scale_input_init": scale_init,
+        "scale": sc,
+        "lam": lam,
+        "aug_sigma": aug,
+        "rho_inv": round(rho_inv, 6),
+        "sp_pure": round(float(np.mean([m["sp_pure"] for m in mets])), 4),
+        "sp_pure_sd": round(sample_sd([m["sp_pure"] for m in mets]), 4),
+        "sp_cov": round(float(np.mean([m["sp_cov"] for m in mets])), 4),
+        "sp_cov_sd": round(sample_sd([m["sp_cov"] for m in mets]), 4),
+        "sp_gauss": round(float(np.mean([m["sp_gauss"] for m in mets])), 4),
+        "sp_gauss_sd": round(sample_sd([m["sp_gauss"] for m in mets]), 4),
+        "unsup_corr": round(float(np.mean([m["unsup_corr"] for m in mets])), 4),
+        "unsup_corr_sd": round(sample_sd([m["unsup_corr"] for m in mets]), 4),
+        "rankme": round(float(np.mean([m["rankme"] for m in mets])), 3),
+        "rankme_sd": round(sample_sd([m["rankme"] for m in mets]), 3),
+        "tr_cov_z": round(float(np.mean([m["tr_cov_z"] for m in mets])), 3),
+        "cov_err": round(float(np.mean([m["cov_err"] for m in mets])), 4),
+    }
+
+
+def run_phase_diagram(workers: int = 4) -> None:
+    print(f"\n=== [1/5] 2x2 Scale-Invariance Ablation on 4D AnisotropicGMM (workers={workers}) ===")
     lams = [0.05, 0.15, 0.30, 0.50, 0.70, 0.85]
     augs_s1 = [0.02, 0.05, 0.09, 0.14, 0.22]
-    seeds = [42, 43, 44]
 
     modes = [
         ("raw_adamw", 1e-4, False),
@@ -260,64 +309,26 @@ def run_phase_diagram() -> None:
     ]
 
     rows: list[dict[str, object]] = []
-    for mode_tag, wd, scale_init in modes:
-        for sc in [1.0, 2.0]:
-            ds = ScaledDataset(base_ds, scale=sc)
-            x_te = ds.sample(1000, np.random.default_rng(777))
-            lp_te = ds.log_prob(x_te)
-            for lam in lams:
-                for a1 in augs_s1:
-                    aug = round(a1 * sc, 4)
-                    mets = [
-                        eval_resmlp(
-                            train_resmlp(
-                                ds,
-                                lam=lam,
-                                aug_sigma=aug,
-                                weight_decay=wd,
-                                input_scale_init=(sc if scale_init else 1.0),
-                                seed=sd,
-                            ),
-                            x_te,
-                            lp_te,
-                        )
-                        for sd in seeds
-                    ]
-                    rho_inv = ((1.0 - lam) / lam) * ((a1 / base_mode) ** 2)
-                    rows.append(
-                        {
-                            "mode": mode_tag,
-                            "weight_decay": wd,
-                            "scale_input_init": scale_init,
-                            "scale": sc,
-                            "lam": lam,
-                            "aug_sigma": aug,
-                            "rho_inv": round(rho_inv, 6),
-                            "sp_pure": round(float(np.mean([m["sp_pure"] for m in mets])), 4),
-                            "sp_pure_sd": round(sample_sd([m["sp_pure"] for m in mets]), 4),
-                            "sp_cov": round(float(np.mean([m["sp_cov"] for m in mets])), 4),
-                            "sp_cov_sd": round(sample_sd([m["sp_cov"] for m in mets]), 4),
-                            "sp_gauss": round(float(np.mean([m["sp_gauss"] for m in mets])), 4),
-                            "sp_gauss_sd": round(sample_sd([m["sp_gauss"] for m in mets]), 4),
-                            "unsup_corr": round(float(np.mean([m["unsup_corr"] for m in mets])), 4),
-                            "unsup_corr_sd": round(sample_sd([m["unsup_corr"] for m in mets]), 4),
-                            "rankme": round(float(np.mean([m["rankme"] for m in mets])), 3),
-                            "rankme_sd": round(sample_sd([m["rankme"] for m in mets]), 3),
-                            "tr_cov_z": round(float(np.mean([m["tr_cov_z"] for m in mets])), 3),
-                            "cov_err": round(float(np.mean([m["cov_err"] for m in mets])), 4),
-                        }
-                    )
+    with cf.ProcessPoolExecutor(max_workers=max(1, workers)) as ex:
+        for mode_tag, wd, scale_init in modes:
+            tasks = [
+                (mode_tag, wd, scale_init, sc, lam, a1)
+                for sc in [1.0, 2.0]
+                for lam in lams
+                for a1 in augs_s1
+            ]
+            rows.extend(ex.map(_eval_phase_cell, tasks))
 
-        sub1 = {(r["lam"], round(float(r["aug_sigma"]), 4)): r for r in rows if r["mode"] == mode_tag and r["scale"] == 1.0}
-        sub2 = {(r["lam"], round(float(r["aug_sigma"]) / 2.0, 4)): r for r in rows if r["mode"] == mode_tag and r["scale"] == 2.0}
-        diffs = [abs(float(sub1[k]["sp_pure"]) - float(sub2[k]["sp_pure"])) for k in sub1]
-        n_inv1 = sum(1 for r in sub1.values() if float(r["sp_pure"]) < 0)
-        det1 = sum(1 for r in sub1.values() if (float(r["sp_pure"]) < 0) == (float(r["unsup_corr"]) < 0))
-        det2 = sum(1 for r in sub2.values() if (float(r["sp_pure"]) < 0) == (float(r["unsup_corr"]) < 0))
-        print(
-            f"  {mode_tag:16s} | mean|Δρ(1x,2x)|={np.mean(diffs):.4f} (max {np.max(diffs):.4f}) | "
-            f"1x sign-acc={det1}/30 ({n_inv1} inv), 2x={det2}/30"
-        )
+            sub1 = {(r["lam"], round(float(r["aug_sigma"]), 4)): r for r in rows if r["mode"] == mode_tag and r["scale"] == 1.0}
+            sub2 = {(r["lam"], round(float(r["aug_sigma"]) / 2.0, 4)): r for r in rows if r["mode"] == mode_tag and r["scale"] == 2.0}
+            diffs = [abs(float(sub1[k]["sp_pure"]) - float(sub2[k]["sp_pure"])) for k in sub1]
+            n_inv1 = sum(1 for r in sub1.values() if float(r["sp_pure"]) < 0)
+            det1 = sum(1 for r in sub1.values() if (float(r["sp_pure"]) < 0) == (float(r["unsup_corr"]) < 0))
+            det2 = sum(1 for r in sub2.values() if (float(r["sp_pure"]) < 0) == (float(r["unsup_corr"]) < 0))
+            print(
+                f"  {mode_tag:16s} | mean|Δρ(1x,2x)|={np.mean(diffs):.4f} (max {np.max(diffs):.4f}) | "
+                f"1x sign-acc={det1}/30 ({n_inv1} inv), 2x={det2}/30"
+            )
 
     out = RESULTS_DIR / "phase_diagram.tsv"
     write_tsv(out, rows)
@@ -591,6 +602,7 @@ def run_nyquist() -> None:
                 "enc_std1x_cov_err": round(float(np.mean(e1x_ce)), 4),
                 "enc_std1x_cov_err_sd": round(sample_sd(e1x_ce), 4),
                 "enc_std1x_cov_err_med": round(float(np.median(e1x_ce)), 4),
+                "enc_std1x_seeds": ",".join(f"{v:.4f}" for v in e1x_ce),
                 "enc_wide8x_max_z": round(float(np.mean(e8x_max)), 2),
                 "enc_wide8x_cov_err": round(float(np.mean(e8x_ce)), 4),
                 "enc_wide8x_cov_err_sd": round(sample_sd(e8x_ce), 4),
@@ -625,12 +637,14 @@ def run_nyquist() -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--part", choices=["all", "1d", "phase", "kl", "spiral", "nyquist"], default="all")
+    parser.add_argument("--workers", type=int, default=min(6, max(1, (os.cpu_count() or 4) // 2)))
     args = parser.parse_args()
+    torch.set_num_threads(int(os.environ.get("OMP_NUM_THREADS", "2")))
     t0 = time.perf_counter()
     if args.part in ("all", "1d"):
         run_variational_1d()
     if args.part in ("all", "phase"):
-        run_phase_diagram()
+        run_phase_diagram(workers=args.workers)
     if args.part in ("all", "kl"):
         run_kl_and_collapse()
     if args.part in ("all", "spiral"):

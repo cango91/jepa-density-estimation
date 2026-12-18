@@ -12,6 +12,38 @@ from torch.func import jacrev, vjp, vmap
 SV_FLOOR = 1e-6
 
 
+def make_orthonormal_probes(emb_dim: int, num_probes: int, seed: int) -> torch.Tensor:
+    """Construct a deterministic CPU float32 matrix with orthonormal columns."""
+    if emb_dim < 1 or not 1 <= num_probes <= emb_dim:
+        raise ValueError(f"Require emb_dim >= 1 and 1 <= num_probes <= emb_dim, got {emb_dim}, {num_probes}")
+    gen = torch.Generator(device="cpu").manual_seed(seed)
+    raw_u = torch.randn(emb_dim, num_probes, generator=gen, dtype=torch.float32)
+    q_u, _ = torch.linalg.qr(raw_u, mode="reduced")
+    return q_u
+
+
+def _prepare_probes(probes: torch.Tensor | None, emb_dim: int, num_probes: int, seed: int) -> torch.Tensor:
+    if probes is None:
+        return make_orthonormal_probes(emb_dim, num_probes, seed)
+    if tuple(probes.shape) != (emb_dim, num_probes):
+        raise ValueError(f"Expected probes with shape {(emb_dim, num_probes)}, got {tuple(probes.shape)}")
+    return probes.detach()
+
+
+def _gram_singular_values(y: torch.Tensor, sv_floor: float = SV_FLOOR, col_chunk: int = 16384) -> torch.Tensor:
+    """Compute descending singular values of `y` (B, m, D) via chunked float64 Gram accumulation."""
+    if y.device.type == "mps":
+        eigs = torch.linalg.eigvalsh(y @ y.transpose(-1, -2)).clamp_min(0.0)
+        return torch.sqrt(eigs.flip(-1)).clamp_min(sv_floor)
+    bsz, m_rows, d_in = y.shape
+    g64 = torch.zeros((bsz, m_rows, m_rows), device=y.device, dtype=torch.float64)
+    for c0 in range(0, d_in, col_chunk):
+        yc = y[:, :, c0 : c0 + col_chunk].to(torch.float64)
+        g64.baddbmm_(yc, yc.transpose(-1, -2))
+    eigs = torch.linalg.eigvalsh(g64).clamp_min(0.0)
+    return torch.sqrt(eigs.flip(-1)).to(dtype=y.dtype).clamp_min(sv_floor)
+
+
 @dataclass
 class PointwiseJacobianEval:
     """Embeddings, singular values, pure JEPA-SCORE, and CoV score on vector inputs."""
@@ -91,8 +123,7 @@ def exact_sv_and_z(
         xb = imgs[i : i + chunk_size].to(dev)
         zb = model(xb)
         jb = bjac(xb).flatten(2)
-        eigs = torch.linalg.eigvalsh(jb @ jb.transpose(-1, -2)).clamp_min(0.0)
-        sv = torch.sqrt(eigs.flip(-1)).clamp_min(sv_floor)
+        sv = _gram_singular_values(jb, sv_floor=sv_floor)
         z_l.append(zb.cpu().numpy())
         sv_l.append(sv.cpu().numpy())
     return np.concatenate(z_l, axis=0), np.concatenate(sv_l, axis=0)
@@ -120,11 +151,13 @@ def evaluate_vjp_sketch(
     chunk_size: int = 64,
     seed: int = 0,
     sv_floor: float = SV_FLOOR,
+    probes: torch.Tensor | None = None,
 ) -> ImageScoreEval:
-    """Estimate JEPA-SCORE via m-probe orthonormal output-space VJP sketch `U^T J_f(x)`."""
+    """Estimate JEPA-SCORE with one shared orthonormal output-space probe matrix `U`."""
     encoder.eval()
     dev = next(encoder.parameters()).device
-    gen = torch.Generator(device="cpu").manual_seed(seed)
+    emb_dim = int(encoder.emb_dim)
+    q_u = _prepare_probes(probes, emb_dim, num_probes, seed).to(dev)
 
     def single_f(x1: torch.Tensor) -> torch.Tensor:
         return encoder(x1.unsqueeze(0)).squeeze(0)
@@ -135,26 +168,24 @@ def evaluate_vjp_sketch(
         return z_out, g_out.reshape(-1)
 
     batched_vjp = vmap(single_vjp)
-    emb_dim = int(encoder.emb_dim)
 
     z_l, js_l, cs_l = [], [], []
     for start in range(0, len(imgs), chunk_size):
         xb = imgs[start : start + chunk_size].to(dev)
         bsz = xb.shape[0]
-        raw_u = torch.randn(bsz, emb_dim, num_probes, generator=gen, dtype=xb.dtype).to(dev)
-        q_u, _ = torch.linalg.qr(raw_u, mode="reduced")
+        u_b = q_u.to(dtype=xb.dtype)
 
         rows = []
         zb = None
         for p_idx in range(num_probes):
-            z_out, g_out = batched_vjp(xb, q_u[:, :, p_idx])
+            u_batch = u_b[:, p_idx].unsqueeze(0).expand(bsz, -1)
+            z_out, g_out = batched_vjp(xb, u_batch)
             if zb is None:
                 zb = z_out
             rows.append(g_out)
         assert zb is not None
         y_mat = torch.stack(rows, dim=1)
-        eigs = torch.linalg.eigvalsh(y_mat @ y_mat.transpose(-1, -2)).clamp_min(0.0)
-        sv = torch.sqrt(eigs.flip(-1)).clamp_min(sv_floor)
+        sv = _gram_singular_values(y_mat, sv_floor=sv_floor)
 
         js = torch.log(sv).sum(dim=-1) * (emb_dim / float(num_probes))
         cs = js - 0.5 * zb.pow(2).sum(dim=-1)
@@ -176,28 +207,32 @@ def eval_vit_vjp_spectrum(
     batch_size: int = 32,
     seed: int = 0,
     sv_floor: float = SV_FLOOR,
+    probes: torch.Tensor | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Evaluate `z` (N, d) and sketched singular values `sigma(U^T J_f)` via `autograd.grad`.
+    """Evaluate `z` and singular values of `U^T J_f` with one shared probe matrix `U`.
 
     Uses reverse-mode `autograd.grad` instead of `torch.func.vjp` to support frozen
     Vision Transformers whose attention kernels are not `vmap`-compatible.
     """
     dev = next(model.parameters()).device
-    gen = torch.Generator(device="cpu").manual_seed(seed)
+    first_x = imgs[:batch_size].detach().clone().to(dev).requires_grad_(True)
+    first_z = model(first_x)
+    emb_d = int(first_z.shape[1])
+    q_u = _prepare_probes(probes, emb_d, num_probes, seed).to(dev)
     z_l, sv_l = [], []
     for i in range(0, len(imgs), batch_size):
-        xb = imgs[i : i + batch_size].detach().clone().to(dev).requires_grad_(True)
-        zb = model(xb)
-        bsz, emb_d = zb.shape
-        raw_u = torch.randn(bsz, emb_d, num_probes, generator=gen, dtype=zb.dtype).to(dev)
-        q_u, _ = torch.linalg.qr(raw_u, mode="reduced")
+        if i == 0:
+            xb, zb = first_x, first_z
+        else:
+            xb = imgs[i : i + batch_size].detach().clone().to(dev).requires_grad_(True)
+            zb = model(xb)
+        u_b = q_u.to(dtype=zb.dtype)
         rows = []
         for p in range(num_probes):
-            g = torch.autograd.grad((zb * q_u[:, :, p]).sum(), xb, retain_graph=(p < num_probes - 1))[0]
+            g = torch.autograd.grad((zb * u_b[:, p]).sum(), xb, retain_graph=(p < num_probes - 1))[0]
             rows.append(g.detach().flatten(1))
         y = torch.stack(rows, dim=1)
-        eigs = torch.linalg.eigvalsh(y @ y.transpose(-1, -2)).clamp_min(0.0)
-        sv = torch.sqrt(eigs.flip(-1)).clamp_min(sv_floor)
+        sv = _gram_singular_values(y, sv_floor=sv_floor)
         z_l.append(zb.detach().cpu().numpy())
         sv_l.append(sv.detach().cpu().numpy())
     return np.concatenate(z_l, axis=0).astype(np.float32), np.concatenate(sv_l, axis=0).astype(np.float32)

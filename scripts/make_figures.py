@@ -11,7 +11,10 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.colors as mcolors
 import matplotlib.pyplot as plt
+import matplotlib.ticker as mticker
 import numpy as np
+from matplotlib.lines import Line2D
+from matplotlib.patches import Patch
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RESULTS_DIR = REPO_ROOT / "results"
@@ -73,17 +76,18 @@ def make_fig1() -> None:
     ls_kl = np.array([float(r["log_slope_kl_high_rho"]) for r in v1d])
     ls_aln = np.array([float(r["log_slope_sigreg_aligned"]) for r in v1d])
 
-    # Shade dense mode cores where log p(x) > -2.5.
+    # Shade dense mode cores while keeping all six zero-slope cusps unclipped above ylim.
     p_norm = np.exp(log_p - np.max(log_p))
-    ax.fill_between(xg, -6.2, -6.2 + 2.2 * p_norm, color="#dddddd", alpha=0.75, label=r"Modes $p(x)$")
-    ax.plot(xg, ls_inv, color=VERM, lw=1.5, ls="-", label=r"SIGReg ($\rho_{\mathrm{inv}}\!=\!4$)")
+    ax.fill_between(xg, -9.2, -9.2 + 2.5 * p_norm, color="#dddddd", alpha=0.75, label=r"Modes $p(x)$")
+    ax.plot(xg, ls_inv, color=VERM, lw=1.45, ls="-", label=r"SIGReg ($\rho_{\mathrm{inv}}\!=\!4$)")
     ax.plot(xg, ls_kl, color=GREEN, lw=1.5, ls="-.", label=r"KL ($\rho_{\mathrm{inv}}\!=\!4$)")
-    ax.plot(xg, ls_aln, color=BLUE, lw=1.25, ls="--", label=r"SIGReg ($\rho_{\mathrm{inv}}\!=\!.01$)")
+    ax.plot(xg, ls_aln, color=BLUE, lw=1.25, ls="--", label=r"SIGReg ($\rho_{\mathrm{inv}}\!=\!0.01$)")
     ax.axhline(0.0, color=GRAY, ls=":", lw=0.65)
     ax.set_xlim(-2.4, 2.4)
-    ax.set_ylim(-6.2, 2.1)
+    ax.set_ylim(-9.2, 2.2)
+    ax.set_yticks([-8, -4, 0])
     ax.set_xlabel(r"Input $x$ (modes at $\pm 1.5$)", labelpad=2)
-    ax.set_ylabel(r"Log-slope $\log|f^{*\prime}(x)|$", labelpad=2)
+    ax.set_ylabel(r"Log-slope $\log|f_\theta'(x)|$", labelpad=2)
     ax.legend(
         loc="lower center",
         bbox_to_anchor=(0.50, 1.02),
@@ -97,30 +101,57 @@ def make_fig1() -> None:
     ax.grid(alpha=0.20, lw=0.45)
     ax.text(-0.27, 1.10, "(a)", transform=ax.transAxes, fontweight="bold", fontsize=8.6)
 
-    # (b) 4D phase diagram with diverging RdBu_r colormap centered at 0.
+    # (b) 4D phase diagram on log-spaced view noise with exact cell-boundary flip contour.
     ax = axes[0, 1]
     s1 = [r for r in eq_rows if float(r["scale"]) == 1.0]
-    lams = sorted({float(r["lam"]) for r in s1})
-    augs = sorted({float(r["aug_sigma"]) for r in s1})
+    lams = np.array(sorted({float(r["lam"]) for r in s1}))
+    augs = np.array(sorted({float(r["aug_sigma"]) for r in s1}))
     grid = np.zeros((len(lams), len(augs)))
     for r in s1:
-        grid[lams.index(float(r["lam"])), augs.index(float(r["aug_sigma"]))] = float(r["sp_pure"])
+        grid[np.searchsorted(lams, float(r["lam"])), np.searchsorted(augs, float(r["aug_sigma"]))] = float(r["sp_pure"])
+
+    lam_edges = np.empty(len(lams) + 1)
+    lam_edges[1:-1] = 0.5 * (lams[:-1] + lams[1:])
+    lam_edges[0] = max(0.0, lams[0] - 0.5 * (lams[1] - lams[0]))
+    lam_edges[-1] = min(1.00, lams[-1] + 0.5 * (lams[-1] - lams[-2]))
+
+    log_augs = np.log(augs)
+    log_aug_edges = np.empty(len(augs) + 1)
+    log_aug_edges[1:-1] = 0.5 * (log_augs[:-1] + log_augs[1:])
+    log_aug_edges[0] = log_augs[0] - 0.5 * (log_augs[1] - log_augs[0])
+    log_aug_edges[-1] = log_augs[-1] + 0.5 * (log_augs[-1] - log_augs[-2])
+    aug_edges = np.exp(log_aug_edges)
 
     ax.spines["top"].set_visible(True)
     ax.spines["right"].set_visible(True)
     div_norm = mcolors.TwoSlopeNorm(vmin=-0.95, vcenter=0.0, vmax=0.95)
-    im = ax.imshow(grid, origin="lower", aspect="auto", cmap="RdBu_r", norm=div_norm)
-    ax.contour(
-        np.arange(len(augs)),
-        np.arange(len(lams)),
-        grid,
-        levels=[0.0],
-        colors=DARK,
-        linestyles="--",
-        linewidths=1.2,
-    )
-    ax.set_xticks(range(len(augs)), [f"{a:.2f}" for a in augs])
-    ax.set_yticks(range(len(lams)), [f"{l:.2f}" for l in lams])
+    im = ax.pcolormesh(aug_edges, lam_edges, grid, cmap="RdBu_r", norm=div_norm, shading="flat")
+
+    # Trace exact staircase boundary between positive (blue) and negative (red) cells.
+    step_x: list[float] = []
+    step_y: list[float] = []
+    for i_row in range(len(lams)):
+        neg_cols = np.flatnonzero(grid[i_row] < 0.0)
+        if len(neg_cols) == 0:
+            break
+        bx = float(aug_edges[int(neg_cols[0])])
+        if not step_x:
+            step_x.extend([bx, bx])
+            step_y.extend([float(lam_edges[i_row]), float(lam_edges[i_row + 1])])
+        else:
+            step_x.extend([bx, bx])
+            step_y.extend([step_y[-1], float(lam_edges[i_row + 1])])
+    if step_x:
+        step_x.append(float(aug_edges[-1]))
+        step_y.append(step_y[-1])
+        ax.plot(step_x, step_y, color=DARK, ls="--", lw=1.2, zorder=4)
+
+    ax.set_xscale("log")
+    ax.xaxis.set_minor_locator(mticker.NullLocator())
+    ax.set_xlim(aug_edges[0], aug_edges[-1])
+    ax.set_ylim(lam_edges[0], lam_edges[-1])
+    ax.set_xticks(augs, [f"{a:.2f}" for a in augs])
+    ax.set_yticks(lams, [f"{l:.2f}" for l in lams])
     ax.set_xlabel(r"View noise $\sigma_{\mathrm{aug}}$", labelpad=2)
     ax.set_ylabel(r"SIGReg weight $\lambda$", labelpad=2)
     cbar = fig.colorbar(im, ax=ax, fraction=0.046, pad=0.03)
@@ -139,9 +170,23 @@ def make_fig1() -> None:
     sg_y = np.array([float(r["sigreg_sp_pure"]) for r in kl_rows])
     sg_sd = np.array([float(r["sigreg_sp_pure_sd"]) for r in kl_rows])
 
-    ax.errorbar(kl_x, kl_y, yerr=kl_sd, color=GREEN, marker="D", ls="-", lw=1.35, ms=3.4, capsize=1.5, label="RealNVP + KL")
-    ax.errorbar(fsg_x := kl_x, fsg_y, yerr=fsg_sd, color=PURPLE, marker="s", ls="--", lw=1.25, ms=3.2, capsize=1.5, label="RealNVP + SIGReg")
-    ax.errorbar(kl_x, sg_y, yerr=sg_sd, color=BLUE, marker="o", ls="-", lw=1.35, ms=3.2, capsize=1.5, label=r"ResMLP $1\times$ + SIGReg")
+    ax.errorbar(kl_x * 0.88, kl_y, yerr=kl_sd, color=GREEN, marker="D", ls="-", lw=1.35, ms=3.3, capsize=1.4, label="RealNVP + KL")
+    ax.errorbar(
+        kl_x * 1.14,
+        fsg_y,
+        yerr=fsg_sd,
+        color=PURPLE,
+        marker="s",
+        mfc="none",
+        mec=PURPLE,
+        mew=0.95,
+        ls="--",
+        lw=1.25,
+        ms=3.3,
+        capsize=1.4,
+        label="RealNVP + SIGReg",
+    )
+    ax.errorbar(kl_x, sg_y, yerr=sg_sd, color=BLUE, marker="o", ls="-", lw=1.35, ms=3.2, capsize=1.4, label=r"ResMLP $1\times$ + SIGReg")
     sub_eq2 = [r for r in eq_rows if float(r["scale"]) == 2.0]
     ax.scatter(
         [float(r["rho_inv"]) for r in sub_eq2],
@@ -154,23 +199,24 @@ def make_fig1() -> None:
         label=r"ResMLP $2\times$ ($W_1/s$)",
         zorder=5,
     )
-    _ = fsg_x
     ax.set_xscale("log")
+    ax.set_xlim(7e-4, 2.0e3)
     ax.axhline(0.0, color=DARK, ls="--", lw=0.75)
-    ax.axvline(0.55, color=GRAY, ls=":", lw=0.75)
+    ax.axvline(0.64, color=GRAY, ls=":", lw=0.85)
+    ax.text(0.50, -0.58, "flip", ha="right", va="center", fontsize=7.5, color=GRAY)
     ax.set_xlabel(r"Invariance ratio $\rho_{\mathrm{inv}}$", labelpad=2)
     ax.set_ylabel(r"Spearman $\rho(s_{\mathrm{vol}}, \log p)$", labelpad=2)
     ax.set_ylim(-1.05, 1.06)
     ax.set_xticks([1e-3, 1e-1, 1e1, 1e3])
     ax.legend(
         loc="lower center",
-        bbox_to_anchor=(0.50, 1.01),
+        bbox_to_anchor=(0.46, 1.01),
         ncol=2,
         frameon=False,
         fontsize=7.5,
-        columnspacing=0.5,
-        handlelength=1.4,
-        handletextpad=0.3,
+        columnspacing=0.38,
+        handlelength=1.3,
+        handletextpad=0.25,
     )
     ax.grid(alpha=0.20, lw=0.45)
     ax.text(-0.27, 1.10, "(c)", transform=ax.transAxes, fontweight="bold", fontsize=8.6)
@@ -205,7 +251,7 @@ def make_fig1() -> None:
     ax.grid(alpha=0.20, lw=0.45)
     ax.text(-0.27, 1.10, "(d)", transform=ax.transAxes, fontweight="bold", fontsize=8.6)
 
-    fig.subplots_adjust(left=0.115, right=0.95, bottom=0.12, top=0.86, wspace=0.38, hspace=0.80)
+    fig.subplots_adjust(left=0.115, right=0.95, bottom=0.12, top=0.86, wspace=0.38, hspace=0.88)
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     fig.savefig(OUT_DIR / "fig1_phase_diagram.pdf")
     plt.close(fig)
@@ -247,7 +293,8 @@ def make_fig2() -> None:
     cbar = fig.colorbar(im, ax=ax, fraction=0.046, pad=0.03)
     cbar.ax.tick_params(labelsize=7.5, pad=1.5)
     cbar.set_ticks([0.1, 0.5, 0.9])
-    ax.set_title(r"MNIST AUROC of $\log\sigma_k(J_f)$", fontsize=8.2, pad=4)
+    cbar.ax.set_title("AUROC", fontsize=7.5, pad=2.5)
+    ax.set_title(r"MNIST $\log\sigma_k(J_f)$", fontsize=8.2, pad=4)
     ax.text(-0.26, 1.10, "(a)", transform=ax.transAxes, fontweight="bold", fontsize=8.6)
 
     # Shared series for (b) MNIST and (c) PatchShuf across continuous lambda.
@@ -288,6 +335,7 @@ def make_fig2() -> None:
         ax_t.set_xlim(0.04, 1.00)
         ax_t.set_xticks([0.1, 0.3, 0.5, 0.7, 0.9])
         ax_t.set_ylim(0.03, 1.03)
+        ax_t.set_yticks([0.25, 0.50, 0.75, 1.00])
         ax_t.set_xlabel(r"SIGReg weight $\lambda$", labelpad=2)
         ax_t.set_ylabel(ylabel, labelpad=2)
         ax_t.grid(alpha=0.20, lw=0.45)
@@ -332,7 +380,7 @@ def make_fig2() -> None:
     ax.axhline(0.5, color=GRAY, ls=":", lw=0.75)
     ax.set_xticks(xp, cats)
     ax.set_ylim(0.0, 1.05)
-    ax.set_xlabel(r"Same-layer rule ($\lambda=0.50$)", labelpad=2)
+    ax.set_xlabel(r"Tap $z_{32}$ vs. $h_{256}$ ($\lambda=0.50$)", labelpad=2)
     ax.set_ylabel("OOD AUROC", labelpad=2)
     ax.legend(
         loc="lower center",
@@ -440,24 +488,35 @@ def make_fig3() -> None:
         )
     lam_ref = float(b_match["lam"])
     lam_eff = (256.0 * lam_ref) / ((1.0 - lam_ref) + 256.0 * lam_ref)
-    b_vals = [float(b_match[k]) for k in ("svhn_maha", "svhn_f32", "svhn_top1", "shuf_f32")]
-    ax.scatter(
-        [lam_eff - 0.012, lam_eff + 0.012, lam_eff - 0.012, lam_eff + 0.012],
-        b_vals,
-        marker="*",
-        s=44,
-        facecolors="none",
-        edgecolors=DARK,
-        linewidths=0.95,
-        zorder=6,
-        label=r"$B{\times}$ ($c_B$ clip)",
-    )
+    b_specs = [
+        ("svhn_maha", -0.025, GREEN),
+        ("svhn_f32", -0.035, VERM),
+        ("svhn_top1", +0.036, AMBER),
+        ("shuf_f32", +0.028, BLUE),
+    ]
+    for k_b, dx_b, col_b in b_specs:
+        ax.scatter(
+            [lam_eff + dx_b],
+            [float(b_match[k_b])],
+            marker="*",
+            s=34,
+            facecolors=col_b,
+            edgecolors=DARK,
+            linewidths=0.6,
+            zorder=6,
+        )
     ax.axhline(0.5, color=GRAY, ls=":", lw=0.75)
-    ax.set_xlim(0.04, 1.00)
+    ax.set_xlim(0.04, 1.01)
     ax.set_ylim(0.24, 1.03)
+    ax.set_yticks([0.25, 0.50, 0.75, 1.00])
     ax.set_xlabel(r"Effective SIGReg $\lambda$", labelpad=2)
-    ax.set_ylabel("CIFAR-10 AUROC", labelpad=2)
+    ax.set_ylabel("OOD AUROC", labelpad=2)
+    h_b, l_b = ax.get_legend_handles_labels()
+    h_b.append(Line2D([0], [0], marker="*", ls="none", mfc="none", mec=DARK, mew=0.85, ms=6.2))
+    l_b.append(r"$B{\times}$ ($c_B$ clip)")
     ax.legend(
+        h_b,
+        l_b,
         loc="lower center",
         bbox_to_anchor=(0.50, 1.01),
         ncol=3,
@@ -470,32 +529,35 @@ def make_fig3() -> None:
     ax.grid(alpha=0.20, lw=0.45)
     ax.text(-0.27, 1.10, "(b)", transform=ax.transAxes, fontweight="bold", fontsize=8.6)
 
-    # (c) 10-seed Epps-Pulley Nyquist audit: plot medians + all 10 individual seed dots (no clamped SD bars).
+    # (c) Nyquist audit: medians plus all 10 individual seeds across every series.
     ax = axes[1, 0]
     t5 = [r for r in nyq_rows if float(r["t_max"]) == 5.0]
     knots = [int(r["num_knots"]) for r in t5]
     xp = np.arange(len(knots))
     rng_j = np.random.default_rng(0)
 
+    has_1x_seeds = "enc_std1x_seeds" in t5[0] and bool(t5[0]["enc_std1x_seeds"])
+    lbl_1x = r"Enc $1\times$ ($\lambda\!=\!0.8$)" if has_1x_seeds else r"Enc $1\times$ ($\lambda\!=\!0.8$, med)"
     for col, mk, ls, k_med, k_seeds, lbl in [
         (VERM, "o", "-", "direct_cov_err_med", "direct_seeds", r"Direct $Z$ ($\sigma_0\!=\!12$)"),
         (AMBER, "s", "-", "enc_wide16x_cov_err_med", "enc_wide16x_seeds", r"Enc $16\times$ ($\lambda\!=\!1$)"),
-        (BLUE, "^", "--", "enc_wide8x_cov_err_med", "enc_wide8x_seeds", r"Enc $8\times$ ($\lambda\!=\!.8$)"),
-        (GREEN, "D", "-.", "enc_std1x_cov_err_med", "", r"Enc $1\times$ ($\lambda\!=\!.8$)"),
+        (BLUE, "^", "--", "enc_wide8x_cov_err_med", "enc_wide8x_seeds", r"Enc $8\times$ ($\lambda\!=\!0.8$)"),
+        (GREEN, "D", "-.", "enc_std1x_cov_err_med", "enc_std1x_seeds", lbl_1x),
     ]:
         meds = np.array([float(r[k_med]) for r in t5])
         ax.plot(xp, meds, color=col, marker=mk, ls=ls, lw=1.35, ms=3.8, label=lbl, zorder=4)
-        if k_seeds and k_seeds in t5[0]:
+        if k_seeds and k_seeds in t5[0] and t5[0][k_seeds]:
             for xi, r in enumerate(t5):
-                pts = [min(float(v), 450.0) for v in r[k_seeds].split(",") if v]
+                pts = [float(v) for v in r[k_seeds].split(",") if v]
                 jit = rng_j.uniform(-0.10, 0.10, size=len(pts))
                 ax.scatter(np.full(len(pts), xi) + jit, pts, color=col, s=7, alpha=0.35, linewidths=0, zorder=3)
 
     ax.set_yscale("log")
     ax.set_xticks(xp, [f"{k}\n({float(r['nyquist_half_period']):.0f})" for k, r in zip(knots, t5)])
-    ax.set_ylim(0.08, 600.0)
+    ax.set_ylim(0.08, 10000.0)
+    ax.set_yticks([0.1, 1.0, 10.0, 100.0, 1000.0, 10000.0])
     ax.set_xlabel(r"Knots $M$ ($\pi/\Delta t$, $t_{\max}\!=\!5$)", labelpad=2)
-    ax.set_ylabel("CovErr (med, 10 seeds)", labelpad=2)
+    ax.set_ylabel("CovErr (med + 10 seeds)", labelpad=2)
     ax.legend(
         loc="lower center",
         bbox_to_anchor=(0.50, 1.01),
@@ -516,21 +578,22 @@ def make_fig3() -> None:
     cat_keys = [("mn_auroc", "mn_auroc_sd"), ("km_auroc", "km_auroc_sd"), ("shuf_auroc", "shuf_auroc_sd")]
     xp2 = np.arange(len(cats))
     w2 = 0.19
-    for off, mkey, col, short_lbl in [
-        (-1.5 * w2, "plain_conv3", BLUE, "Plain-3 (-26)"),
-        (-0.5 * w2, "groupnorm_conv3", VERM, "GN-3 (-35)"),
-        (+0.5 * w2, "plain_res_conv6", SKY, "PlainRes-6 (-86)"),
-        (+1.5 * w2, "preln_res_conv6", AMBER, "PreLN-6 (-35)"),
+    for off, mkey, col, base_lbl in [
+        (-1.5 * w2, "plain_conv3", BLUE, "Plain-3"),
+        (-0.5 * w2, "groupnorm_conv3", VERM, "GN-3"),
+        (+0.5 * w2, "plain_res_conv6", SKY, "PlainRes-6"),
+        (+1.5 * w2, "preln_res_conv6", AMBER, "PreLN-6"),
     ]:
         row = by_mode[mkey]
+        ds_shift = round(float(row["contrast_shift_2x_vs_05x"]))
         vals = [float(row[k]) for k, _ in cat_keys]
         errs = [float(row[ek]) for _, ek in cat_keys]
-        ax.bar(xp2 + off, vals, yerr=errs, width=w2 * 0.92, color=col, capsize=1.3, error_kw={"lw": 0.75}, label=short_lbl)
+        ax.bar(xp2 + off, vals, yerr=errs, width=w2 * 0.92, color=col, capsize=1.3, error_kw={"lw": 0.75}, label=f"{base_lbl} ({ds_shift:+d})")
     ax.axhline(0.5, color=GRAY, ls=":", lw=0.75)
     ax.set_xticks(xp2, cats)
     ax.set_ylim(0.0, 0.85)
     ax.set_xlabel(r"FashionMNIST split ($\lambda=0.94$)", labelpad=2)
-    ax.set_ylabel("Clean OOD AUROC", labelpad=2)
+    ax.set_ylabel("OOD AUROC", labelpad=2)
     ax.legend(
         loc="lower center",
         bbox_to_anchor=(0.50, 1.01),
@@ -560,54 +623,97 @@ def make_fig4() -> None:
     # (a) Native 224x224 foundation JEPAs on Imagenette vs Imagenette-PatchShuf.
     ax = axes[0, 0]
     m_order = [
-        ("lejepa_vits16_head64", "LJ-S\n64D"),
+        ("lejepa_vits16_head64", "LJ-S\nH64"),
         ("lejepa_vits16_cls384", "LJ-S\nCLS"),
-        ("lejepa_vitb16_head64", "LJ-B\n64D"),
+        ("lejepa_vitb16_head64", "LJ-B\nH64"),
         ("lejepa_vitb16_cls768", "LJ-B\nCLS"),
         ("ijepa_vith14_patch1280", "I-JEPA\nH/14"),
     ]
+    full64 = [
+        f_rows[mk]["exact_spectrum"] == "True"
+        and int(f_rows[mk]["emb_dim"]) == 64
+        and int(f_rows[mk]["num_probes"]) == 64
+        for mk, _ in m_order
+    ]
     xp = np.arange(len(m_order))
     w = 0.24
-    for off, key, col, lbl in [
-        (-w, "shuf_jepa", VERM, "JEPA-SCORE"),
-        (0.0, "shuf_top1", AMBER, r"Top-1 ($\log\sigma_1$)"),
-        (+w, "shuf_maha", GREEN, "ID-Maha"),
+    for off, key, col, is_jac in [
+        (-w, "shuf_jepa", VERM, True),
+        (0.0, "shuf_top1", AMBER, True),
+        (+w, "shuf_maha", GREEN, False),
     ]:
         vals = [float(f_rows[mk][key]) for mk, _ in m_order]
         errs = [float(f_rows[mk][f"{key}_se"]) for mk, _ in m_order]
-        ax.bar(xp + off, vals, yerr=errs, width=w * 0.92, color=col, capsize=1.3, error_kw={"lw": 0.75}, label=lbl)
+        bars = ax.bar(xp + off, vals, yerr=errs, width=w * 0.92, color=col, capsize=1.3, error_kw={"lw": 0.75})
+        if is_jac:
+            for b_patch, ex in zip(bars, full64):
+                if not ex:
+                    b_patch.set_hatch("///")
+                    b_patch.set_edgecolor(DARK)
+                    b_patch.set_linewidth(0.45)
+                    b_patch.set_alpha(0.78)
     ax.axhline(0.5, color=GRAY, ls=":", lw=0.75)
     ax.set_xticks(xp, [lbl for _, lbl in m_order])
     ax.set_ylim(0.0, 1.03)
     ax.set_ylabel("PatchShuf AUROC", labelpad=2)
+    leg_a = [
+        Patch(facecolor=VERM, label="Full / VJP-16 (///)"),
+        Patch(facecolor=AMBER, label="Top-1 / Sk-1 (///)"),
+        Patch(facecolor=GREEN, label="Maha"),
+    ]
     ax.legend(
+        handles=leg_a,
         loc="lower center",
         bbox_to_anchor=(0.50, 1.01),
         ncol=3,
         frameon=False,
         fontsize=7.5,
-        columnspacing=0.45,
-        handlelength=1.0,
-        handletextpad=0.25,
+        columnspacing=0.35,
+        handlelength=0.95,
+        handletextpad=0.22,
     )
     ax.grid(axis="y", alpha=0.20, lw=0.45)
     ax.text(-0.27, 1.10, "(a)", transform=ax.transAxes, fontweight="bold", fontsize=8.6)
 
-    # (b) Native 224x224 foundation JEPAs on Imagenette vs SVHN (zero-shot radial vs JEPA-SCORE vs k-NN).
+    # (b) Native 224x224 foundation JEPAs on Imagenette vs SVHN (0-Rad vs JEPA/VJP-16 vs k-NN).
     ax = axes[0, 1]
-    for off, key, col, lbl in [
-        (-w, "svhn_jepa", VERM, "JEPA-SCORE"),
-        (0.0, "svhn_gauss", BLUE, r"$-\frac{1}{2}\|z\|_2^2$ (0-shot)"),
-        (+w, "svhn_knn", PURPLE, "Deep k-NN"),
+    for off, key, col, is_jac in [
+        (-w, "svhn_jepa", VERM, True),
+        (0.0, "svhn_gauss", BLUE, False),
+        (+w, "svhn_knn", PURPLE, False),
     ]:
         vals = [float(f_rows[mk][key]) for mk, _ in m_order]
         errs = [float(f_rows[mk][f"{key}_se"]) for mk, _ in m_order]
-        ax.bar(xp + off, vals, yerr=errs, width=w * 0.92, color=col, capsize=1.3, error_kw={"lw": 0.75}, label=lbl)
+        bars = ax.bar(xp + off, vals, yerr=errs, width=w * 0.92, color=col, capsize=1.3, error_kw={"lw": 0.75})
+        if is_jac:
+            for idx_bar, (b_patch, ex, val_b) in enumerate(zip(bars, full64, vals)):
+                if not ex:
+                    b_patch.set_hatch("///")
+                    b_patch.set_edgecolor(DARK)
+                    b_patch.set_linewidth(0.45)
+                    b_patch.set_alpha(0.78)
+                if val_b < 0.01:
+                    ax.text(
+                        xp[idx_bar] + off,
+                        0.03,
+                        "<.01",
+                        ha="center",
+                        va="bottom",
+                        rotation=90,
+                        fontsize=7.5,
+                        color=VERM,
+                    )
     ax.axhline(0.5, color=GRAY, ls=":", lw=0.75)
     ax.set_xticks(xp, [lbl for _, lbl in m_order])
     ax.set_ylim(0.0, 1.05)
-    ax.set_ylabel("SVHN AUROC (224px)", labelpad=2)
+    ax.set_ylabel(r"SVHN AUROC ($224^2$)", labelpad=2)
+    leg_b = [
+        Patch(facecolor=VERM, label="Full / VJP-16 (///)"),
+        Patch(facecolor=BLUE, label="0-Rad (zero-shot)"),
+        Patch(facecolor=PURPLE, label="Deep k-NN"),
+    ]
     ax.legend(
+        handles=leg_b,
         loc="lower center",
         bbox_to_anchor=(0.50, 1.01),
         ncol=2,
@@ -681,7 +787,7 @@ def make_fig4() -> None:
         lw=1.35,
         ms=3.5,
         capsize=1.4,
-        label="DINOv2 ViT-S/14",
+        label="DINOv2-S/14",
     )
     ax.errorbar(
         sigs,
@@ -692,7 +798,7 @@ def make_fig4() -> None:
         lw=1.35,
         ms=3.5,
         capsize=1.4,
-        label="DINOv2 ViT-B/14",
+        label="DINOv2-B/14",
     )
     ax.axhline(0.0, color=DARK, ls="--", lw=0.75)
     ax.fill_between(sigs, -0.50, 0.0, color="#eaeaea", alpha=0.6)
@@ -713,7 +819,7 @@ def make_fig4() -> None:
     ax.grid(alpha=0.20, lw=0.45)
     ax.text(-0.27, 1.10, "(d)", transform=ax.transAxes, fontweight="bold", fontsize=8.6)
 
-    fig.subplots_adjust(left=0.115, right=0.98, bottom=0.12, top=0.86, wspace=0.38, hspace=0.80)
+    fig.subplots_adjust(left=0.115, right=0.98, bottom=0.12, top=0.86, wspace=0.38, hspace=0.88)
     fig.savefig(OUT_DIR / "fig4_vit_noise_confound.pdf")
     plt.close(fig)
 

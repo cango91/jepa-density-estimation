@@ -87,7 +87,7 @@ def build_pdf(preprint: bool, out_pdf: Path) -> None:
         p1 = subprocess.check_output(["pdftotext", "-f", "1", "-l", "1", str(out_pdf), "-"], text=True)
         p10 = subprocess.check_output(["pdftotext", "-f", "10", "-l", "10", str(out_pdf), "-"], text=True)
         p10_compact = re.sub(r"\s+", "", p10).upper()
-        if "REPRODUCIBILITY,ETHICS,ANDLLMDISCLOSURE" not in p10_compact or "6CONCLUSION" in p10_compact:
+        if "AIUSESTATEMENT" not in p10_compact or "REPRODUCIBILITYSTATEMENT" not in p10_compact or "6CONCLUSION" in p10_compact:
             raise RuntimeError(f"{out_pdf.name} exceeded 9.0-page main body limit! Page 10 text:\n{p10[:400]}")
         if preprint:
             if "Preprint" not in p1:

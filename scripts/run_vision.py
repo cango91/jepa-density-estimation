@@ -17,7 +17,13 @@ from scipy.stats import spearmanr
 from sklearn.metrics import roc_auc_score
 from torchvision import datasets, transforms
 
-from jepa_score.jacobian import eval_vit_vjp_spectrum, evaluate_vjp_sketch, exact_sv_and_z, select_id_eigengap_m
+from jepa_score.jacobian import (
+    eval_vit_vjp_spectrum,
+    evaluate_vjp_sketch,
+    exact_sv_and_z,
+    make_orthonormal_probes,
+    select_id_eigengap_m,
+)
 from jepa_score.metrics import (
     bootstrap_auroc_se,
     bootstrap_spearman_se,
@@ -325,7 +331,7 @@ def run_fmnist_unified(device: torch.device) -> None:
             acc_z32.append(fit_gpu_linear_probe(z_tr_lp, y_all_tr, z_te_lp, y_te_all) * 100.0)
 
             maha_h_fn = fit_mahalanobis_scorer(h_fit, reg=0.1)
-            maha_z_fn = fit_mahalanobis_scorer(z_fit, reg=0.05)
+            maha_z_fn = fit_mahalanobis_scorer(z_fit, reg=0.1)
 
             _, sv_val = exact_sv_and_z(enc, x_id_val)
             m_star = select_id_eigengap_m(sv_val, max_m=8)
@@ -374,10 +380,11 @@ def run_fmnist_unified(device: torch.device) -> None:
                 km_pref[m].append(_au(lsv_id[:, :m].sum(1), lsv_km[:, :m].sum(1)))
                 sh_pref[m].append(_au(lsv_id[:, :m].sum(1), lsv_sh[:, :m].sum(1)))
 
-            s_id8 = evaluate_vjp_sketch(enc, id_ev, num_probes=8, seed=sd).jepa_score
-            s_mn8 = evaluate_vjp_sketch(enc, mn_ev, num_probes=8, seed=sd + 10).jepa_score
-            s_km8 = evaluate_vjp_sketch(enc, km_ev, num_probes=8, seed=sd + 20).jepa_score
-            s_sh8 = evaluate_vjp_sketch(enc, shuf_ev, num_probes=8, seed=sd + 30).jepa_score
+            vjp8_u = make_orthonormal_probes(emb_dim, 8, seed=sd)
+            s_id8 = evaluate_vjp_sketch(enc, id_ev, num_probes=8, probes=vjp8_u).jepa_score
+            s_mn8 = evaluate_vjp_sketch(enc, mn_ev, num_probes=8, probes=vjp8_u).jepa_score
+            s_km8 = evaluate_vjp_sketch(enc, km_ev, num_probes=8, probes=vjp8_u).jepa_score
+            s_sh8 = evaluate_vjp_sketch(enc, shuf_ev, num_probes=8, probes=vjp8_u).jepa_score
             mn_vjp8.append(_au(s_id8, s_mn8))
             km_vjp8.append(_au(s_id8, s_km8))
             sh_vjp8.append(_au(s_id8, s_sh8))
@@ -398,6 +405,7 @@ def run_fmnist_unified(device: torch.device) -> None:
 
         row: dict[str, object] = {
             "lam": lam,
+            "vjp_common_u": True,
             "m_id_star_mean": round(float(np.mean(m_stars)), 2),
             "m_id_star_sd": round(sample_sd(m_stars), 2),
             "m_id_star_seeds": ",".join(str(x) for x in m_stars),
@@ -749,8 +757,8 @@ def prep_rgb_dinov2(imgs: torch.Tensor, img_size: int, device: torch.device) -> 
 
 
 def run_dinov2_audit() -> None:
-    device = torch.device("cpu")
-    print("\n=== [4/4] Frozen DINOv2 Additive-Noise & Sketched-Subspace Audit ===")
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    print(f"\n=== [4/4] Frozen DINOv2 Additive-Noise & Sketched-Subspace Audit ({device}) ===")
     tfm = transforms.ToTensor()
     c10_tr = datasets.CIFAR10(root=str(DATA_DIR), train=True, download=True, transform=tfm)
     c10_te = datasets.CIFAR10(root=str(DATA_DIR), train=False, download=True, transform=tfm)
@@ -788,8 +796,9 @@ def run_dinov2_audit() -> None:
         emb_d = z_fit.shape[1]
         maha_fn = fit_mahalanobis_scorer(z_fit, reg=0.1)
 
-        _, sv_hi = eval_vit_vjp_spectrum(model, id_ev[:64] * 2.0, num_probes=16, batch_size=16, seed=77)
-        _, sv_lo = eval_vit_vjp_spectrum(model, id_ev[:64] * 0.5, num_probes=16, batch_size=16, seed=77)
+        vjp16_u = make_orthonormal_probes(emb_d, 16, seed=77)
+        _, sv_hi = eval_vit_vjp_spectrum(model, id_ev[:64] * 2.0, num_probes=16, batch_size=16, probes=vjp16_u)
+        _, sv_lo = eval_vit_vjp_spectrum(model, id_ev[:64] * 0.5, num_probes=16, batch_size=16, probes=vjp16_u)
         contrast_shift = float(np.mean((np.log(sv_hi).sum(1) - np.log(sv_lo).sum(1)) * (emb_d / 16.0)))
 
         gen = torch.Generator(device="cpu").manual_seed(123)
@@ -800,11 +809,11 @@ def run_dinov2_audit() -> None:
         bn_mn = torch.randn(mn_ev.shape, generator=gen).to(device)
 
         for sig in sigmas:
-            z_id, sv_id = eval_vit_vjp_spectrum(model, id_ev + sig * bn_id, num_probes=16, batch_size=32, seed=10)
-            z_sh, sv_sh = eval_vit_vjp_spectrum(model, shuf_ev + sig * bn_sh, num_probes=16, batch_size=32, seed=14)
-            z_c1, sv_c1 = eval_vit_vjp_spectrum(model, c100_ev + sig * bn_c100, num_probes=16, batch_size=32, seed=11)
-            z_sv, sv_sv = eval_vit_vjp_spectrum(model, svhn_ev + sig * bn_svhn, num_probes=16, batch_size=32, seed=12)
-            z_mn, sv_mn = eval_vit_vjp_spectrum(model, mn_ev + sig * bn_mn, num_probes=16, batch_size=32, seed=13)
+            z_id, sv_id = eval_vit_vjp_spectrum(model, id_ev + sig * bn_id, num_probes=16, batch_size=32, probes=vjp16_u)
+            z_sh, sv_sh = eval_vit_vjp_spectrum(model, shuf_ev + sig * bn_sh, num_probes=16, batch_size=32, probes=vjp16_u)
+            z_c1, sv_c1 = eval_vit_vjp_spectrum(model, c100_ev + sig * bn_c100, num_probes=16, batch_size=32, probes=vjp16_u)
+            z_sv, sv_sv = eval_vit_vjp_spectrum(model, svhn_ev + sig * bn_svhn, num_probes=16, batch_size=32, probes=vjp16_u)
+            z_mn, sv_mn = eval_vit_vjp_spectrum(model, mn_ev + sig * bn_mn, num_probes=16, batch_size=32, probes=vjp16_u)
 
             scale = emb_d / 16.0
             s_id = np.log(sv_id).sum(1) * scale
@@ -818,6 +827,7 @@ def run_dinov2_audit() -> None:
                 "emb_dim": emb_d,
                 "obs_noise": sig,
                 "obs_noise_pix01": round(sig * 0.225, 4),
+                "vjp_common_u": True,
                 "unsup_corr_id": round(unsup, 4),
                 "unsup_corr_id_se": round(unsup_se, 4),
                 "id_score_mean": round(float(s_id.mean()), 2),
@@ -866,7 +876,19 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--part",
-        choices=["all", "fmnist", "fmnist_layers", "norm", "cifar10", "cifar10_200", "dinov2", "foundation_vits"],
+        choices=[
+            "all",
+            "fmnist",
+            "fmnist_layers",
+            "norm",
+            "cifar10",
+            "cifar10_200",
+            "cifar10_vit",
+            "dinov2",
+            "foundation_vits",
+            "foundation_grid7",
+            "exact_cls384",
+        ],
         default="all",
     )
     args = parser.parse_args()
@@ -886,12 +908,24 @@ def main() -> None:
         from run_extended_vision import run_cifar10_200ep
 
         run_cifar10_200ep(device)
+    if args.part in ("all", "cifar10_vit"):
+        from run_extended_vision import run_cifar10_vit_clean
+
+        run_cifar10_vit_clean(device)
     if args.part in ("all", "dinov2"):
         run_dinov2_audit()
     if args.part in ("all", "foundation_vits"):
         from run_extended_vision import run_foundation_jepa_vits
 
         run_foundation_jepa_vits()
+    if args.part in ("all", "foundation_grid7"):
+        from run_extended_vision import run_foundation_grid7_control
+
+        run_foundation_grid7_control()
+    if args.part in ("all", "exact_cls384"):
+        from run_extended_vision import run_foundation_cls_exact384
+
+        run_foundation_cls_exact384()
     print(f"\nVision suite ({args.part}) finished in {time.perf_counter() - t0:.1f}s")
 
 

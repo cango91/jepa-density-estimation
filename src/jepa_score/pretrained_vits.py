@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import warnings
 from typing import Literal
 
@@ -10,6 +11,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from huggingface_hub import hf_hub_download
 from safetensors.torch import load_file
+from torch.nn.utils.fusion import fuse_linear_bn_eval
 from transformers import AutoModel
 
 
@@ -203,3 +205,58 @@ def load_dinov2_vit(arch: str = "dinov2_vits14") -> nn.Module:
     for p in model.parameters():
         p.requires_grad_(False)
     return model
+
+
+class CIFARViTTiny(nn.Module):
+    """Six-layer 32x32 patch-4 Pre-LN Vision Transformer with fused-eval BN projector."""
+
+    def __init__(
+        self,
+        embed_dim: int = 192,
+        depth: int = 6,
+        num_heads: int = 6,
+        patch_size: int = 4,
+        img_size: int = 32,
+        proj_hidden: int = 512,
+        emb_dim: int = 32,
+    ) -> None:
+        super().__init__()
+        num_patches = (img_size // patch_size) ** 2
+        self.feat_dim = embed_dim
+        self.emb_dim = emb_dim
+        self.patch_size = patch_size
+        self.cls_token = nn.Parameter(torch.zeros(1, 1, embed_dim))
+        self.pos_embed = nn.Parameter(torch.zeros(1, 1 + num_patches, embed_dim))
+        nn.init.trunc_normal_(self.cls_token, std=0.02)
+        nn.init.trunc_normal_(self.pos_embed, std=0.02)
+        self.patch_embed = _PatchEmbed(patch_size=patch_size, embed_dim=embed_dim)
+        self.blocks = nn.ModuleList([_ViTv2Block(embed_dim, num_heads) for _ in range(depth)])
+        self.norm = nn.LayerNorm(embed_dim, eps=1e-6)
+        self.p1_l = nn.Linear(embed_dim, proj_hidden, bias=False)
+        self.p1_b: nn.Module = nn.BatchNorm1d(proj_hidden)
+        self.p2_l = nn.Linear(proj_hidden, proj_hidden, bias=False)
+        self.p2_b: nn.Module = nn.BatchNorm1d(proj_hidden)
+        self.head = nn.Linear(proj_hidden, emb_dim)
+
+    def encode_features(self, x: torch.Tensor) -> torch.Tensor:
+        bsz = x.shape[0]
+        seq = torch.cat([self.cls_token.expand(bsz, -1, -1), self.patch_embed(x)], dim=1) + self.pos_embed
+        for blk in self.blocks:
+            seq = blk(seq)
+        return self.norm(seq[:, 0])
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        h = self.encode_features(x)
+        h = F.silu(self.p1_b(self.p1_l(h)))
+        h = F.silu(self.p2_b(self.p2_l(h)))
+        return self.head(h)
+
+    def fused_eval_copy(self) -> CIFARViTTiny:
+        """Fold projector running BatchNorm statistics into Linear weights for exact Jacobian evaluation."""
+        fc = copy.deepcopy(self).eval()
+        assert isinstance(fc.p1_b, nn.BatchNorm1d) and isinstance(fc.p2_b, nn.BatchNorm1d)
+        fc.p1_l = fuse_linear_bn_eval(fc.p1_l, fc.p1_b)
+        fc.p1_b = nn.Identity()
+        fc.p2_l = fuse_linear_bn_eval(fc.p2_l, fc.p2_b)
+        fc.p2_b = nn.Identity()
+        return fc
