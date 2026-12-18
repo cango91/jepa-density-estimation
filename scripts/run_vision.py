@@ -662,8 +662,8 @@ def run_cifar10_resnet(device: torch.device) -> None:
                 seed=sd,
             )
             with torch.no_grad():
-                btr = torch.cat([enc.encode_backbone(x_all_tr[i : i + 1024]) for i in range(0, len(x_all_tr), 1024)])
-                bte = torch.cat([enc.encode_backbone(x_te_all[i : i + 1024]) for i in range(0, len(x_te_all), 1024)])
+                btr = torch.cat([enc.encode_features(x_all_tr[i : i + 1024]) for i in range(0, len(x_all_tr), 1024)])
+                bte = torch.cat([enc.encode_features(x_te_all[i : i + 1024]) for i in range(0, len(x_te_all), 1024)])
                 ztr = torch.cat([enc(x_all_tr[i : i + 1024]) for i in range(0, len(x_all_tr), 1024)])
                 zte = torch.cat([enc(x_te_all[i : i + 1024]) for i in range(0, len(x_te_all), 1024)])
 
@@ -864,18 +864,34 @@ def run_dinov2_audit() -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--part", choices=["all", "fmnist", "norm", "cifar10", "dinov2"], default="all")
+    parser.add_argument(
+        "--part",
+        choices=["all", "fmnist", "fmnist_layers", "norm", "cifar10", "cifar10_200", "dinov2", "foundation_vits"],
+        default="all",
+    )
     args = parser.parse_args()
     device = get_device()
     t0 = time.perf_counter()
     if args.part in ("all", "fmnist"):
         run_fmnist_unified(device)
+    if args.part in ("all", "fmnist_layers"):
+        from run_extended_vision import run_fmnist_same_layer
+
+        run_fmnist_same_layer(device)
     if args.part in ("all", "norm"):
         run_norm_and_contrast(device)
     if args.part in ("all", "cifar10"):
         run_cifar10_resnet(device)
+    if args.part in ("all", "cifar10_200"):
+        from run_extended_vision import run_cifar10_200ep
+
+        run_cifar10_200ep(device)
     if args.part in ("all", "dinov2"):
         run_dinov2_audit()
+    if args.part in ("all", "foundation_vits"):
+        from run_extended_vision import run_foundation_jepa_vits
+
+        run_foundation_jepa_vits()
     print(f"\nVision suite ({args.part}) finished in {time.perf_counter() - t0:.1f}s")
 
 

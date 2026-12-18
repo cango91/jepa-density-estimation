@@ -1,28 +1,26 @@
-# Sign Inversion, Spectral Collapse, and Confounders in Jacobian Density Estimation for JEPAs
+# Full-Rank Sign Inversion and Spectral Ordering in Jacobian Density Estimation for JEPAs
 
-Code, experiment ledgers, figure scripts, and LaTeX sources for **Sign Inversion, Spectral Collapse, and Confounders in Jacobian Density Estimation for JEPAs**.
+Code, deterministic TSV ledgers, figure scripts, and LaTeX sources for **Full-Rank Sign Inversion and Spectral Ordering in Jacobian Density Estimation for JEPAs**.
 
 ## Overview
 
-Joint-Embedding Predictive Architectures (JEPAs) regularized toward $\mathcal{N}(0, I_d)$ relate input log-density $\log p(x)$ to the log-volume of the encoder Jacobian, $\mathrm{JEPA\text{-}SCORE}(x) = \sum_{k} \log \sigma_k(J_f(x))$. When predictive invariance across stochastic views competes with bounded characteristic-function Gaussianization (SIGReg in LeJEPA), density alignment undergoes a sharp phase transition:
+Joint-Embedding Predictive Architectures (JEPAs) regularized toward $\mathcal{N}(0, I_d)$ relate input log-density $\log p(x)$ to the log-volume of the encoder Jacobian, $\mathrm{JEPA\text{-}SCORE}(x) = \sum_{k} \log \sigma_k(J_f(x))$. When predictive invariance across overlapping stochastic views competes with characteristic-function Gaussianization (SIGReg in LeJEPA), density alignment undergoes a full-rank sign-inversion phase transition:
 
-1. **Full-rank sign inversion and the Poincaré window.** In 1D, Euler–Lagrange stationarity and weighted Poincaré inequalities give a $1/p(x)$ slope ceiling governed by the dimensionless ratio $\rho_{\mathrm{inv}} = \frac{1-\lambda}{\lambda}(\sigma_{\mathrm{aug}}/\sigma_{\mathrm{mode}})^2$. Because Epps–Pulley sample gradients are uniformly bounded, intra-mode slopes contract while steep transition cliffs concentrate in low-density valleys—flipping $\mathrm{JEPA\text{-}SCORE}$ relative to $\log p(x)$ while `RankMe` and linear-probe accuracy remain high. At extreme invariance ($\rho_{\mathrm{inv}} = 999$), embeddings hit amplitude collapse ($\mathrm{tr}\,\mathrm{Cov}(z) \to 0$) even as $0$-homogeneous `RankMe` rebounds on numerical noise. Kullback–Leibler normalizing flows enforce a $-\log|\det J_f|$ barrier with ceiling $1/\sqrt{\eta}$, flattening without inverting across $\rho_{\mathrm{inv}} \in [10^{-3}, 999]$.
-2. **Non-monotonic spectral inversion and its natural-image boundary.** Expanding $\mathcal{L}_{\mathrm{pred}}$ under local view covariance $\Sigma_{\mathrm{aug}}(x)$ predicts that intermediate singular directions aligned with view perturbations invert first while leading semantic directions resist inversion under small geometric jitters. On FashionMNIST ConvNets ($\mathrm{LP}_{32} = 74.6\%$, $\mathrm{LP}_{2048} = 89.0\%$, $\mathrm{RankMe} = 31.5/32$ at $\lambda = 0.50$), `Top-1` ($\log\sigma_1$) lifts OOD AUROC from `0.100 -> 0.943` on MNIST and `0.080 -> 0.871` on histogram-matched patch-shuffled garments (`FMNIST-PatchShuf`). On natural RGB CIFAR-10 ResNets trained with crop and color-jitter views, however, $\sigma_1(J_f)$ tracks contrast rather than semantic density; feature-space Mahalanobis reaches `0.935` on SVHN without Jacobian evaluation.
-3. **Three evaluation confounders.** Controlled ablations isolate:
-   - **Epps–Pulley quadrature aliasing:** coarse `linspace(-5, 5, 17)` grids ($t_{\max}=5, M=9$ half-grid knots) fold pre-SIGReg logits exceeding $\pi/\Delta t = 5.03$ into spurious alias minima near $2\pi/\Delta t = 10.05$; $M \ge 33$ resolves both $t_{\max} \in \{3, 5\}$.
-   - **Per-sample normalization scaling:** GroupNorm and Pre-LN blocks scale $J_f(x)$ by $1/\mathrm{std}(h)$, dropping FashionMNIST OOD AUROC by ~29 points at matched depth (`Plain-3` vs. `GN-3` and `PlainRes-6` vs. `PreLN-6`) and locking $2\times$ vs. $0.5\times$ contrast shifts onto $-34.6$ nats.
-   - **Additive-noise ViT inflation:** on frozen Meta DINOv2 (`ViT-S/14`, `ViT-B/14`), adding $\sigma_{\mathrm{obs}} = 0.30$ Gaussian noise floors low-contrast SVHN patch variance inside LayerNorm, inflating SVHN VJP-16 AUROC from `0.497 -> 0.963` (`ViT-S/14`) while flipping the radial audit $\tau_{\mathrm{audit}}$ negative.
+1. **Exact $1/p(x)$ slope ceiling and bijective KL contrast.** In 1D, Euler–Lagrange stationarity and weighted Poincaré inequalities prove an inverse-density $1/p(x)$ slope ceiling governed by $\rho_{\mathrm{inv}} = \frac{1-\lambda}{\lambda}(\sigma_{\mathrm{aug}}/\sigma_{\mathrm{mode}})^2$, forcing inter-mode valley cliffs whenever modes remain separated across a wide Poincaré window before amplitude collapse ($\mathrm{tr}\,\mathrm{Cov}(z) \to 0$). On identical 6-layer bijective `RealNVP4D` flows, SIGReg drops $1.25$ Spearman units into inversion (`-0.312` at $\rho_{\mathrm{inv}}=2.30$) whereas KL divergence stays positive across $\rho_{\mathrm{inv}} \in [10^{-3}, 999]$.
+2. **Spectral ordering under small geometric jitter.** Local view covariance $\Sigma_{\mathrm{aug}}(x)$ predicts non-monotonic singular-value inversion. On FashionMNIST ConvNets ($\mathrm{LP}_{2048} = 89.0\%$, $\mathrm{RankMe} = 31.5/32$ at $\lambda = 0.50$), $\log\sigma_1(J_f)$ lifts OOD AUROC from `0.100 -> 0.943` on MNIST and `0.080 -> 0.871` on histogram-identical `FMNIST-PatchShuf`, outperforming same-layer Mahalanobis (`0.248`, `0.296`) and Deep $k$-NN (`0.635`, `0.714`) on the 32D SIGReg head.
+3. **Causal breakdown on natural images and foundation JEPAs.** A 200-epoch $2 \times 2$ CIFAR-10 ResNet ablation (with eval BatchNorm folded into weights) shows that adding either `RandomResizedCrop` or `ColorJitter` alone inverts both full and Top-1 Jacobian scores (`0.716 -> 0.065` on SVHN) while lifting pre-head SSL Mahalanobis to `0.956`. At native $224 \times 224$ on ImageNet-1K (`Imagenette` ID), exact 64D JEPA-SCORE on 300-epoch LeJEPA ViT-S/16 and ViT-B/16 inverts on `Imagenette-PatchShuf` (`0.261`, `0.227`), whereas same-layer pre-head Mahalanobis and Deep $k$-NN reach `0.676–0.882` on `PatchShuf` and `0.869–1.000` on SVHN (with zero-shot $-\frac{1}{2}\|z\|_2^2$ reaching `0.958–0.996` on LeJEPA CLS and Meta I-JEPA ViT-H/14).
+4. **Implementation and architectural confounders.** Controlled audits isolate 10-seed Epps–Pulley Nyquist aliasing on coarse `linspace(-5, 5, 17)` grids ($t_{\max}=5, M=9$), depth-matched $1/\mathrm{std}(h)$ contrast scaling in GroupNorm and Pre-LN blocks, and observation-noise OOD inflation (plus $\sigma_{\mathrm{obs}}=0.05$ attention dither) on frozen ViTs.
 
 ## Summary of Main Results
 
 | Setting | Model | Main Observation | Ledger |
 |---|---|---|---|
-| **4D Phase Diagram & Scale** | 3-block ResMLP ($D=4, d=4$, 3 seeds) | Sign inversion at $\rho_{\mathrm{inv}} \approx 0.55$ with `RankMe >= 3.97/4`; input-scaled init $W_1/s$ cuts $1\times$-vs.-$2\times$ $|\Delta\rho|$ from `0.1770` to `0.0113` | `results/phase_diagram.tsv` |
-| **KL Flow vs. SIGReg** | 6-layer RealNVP vs. ResMLP (3 seeds) | RealNVP KL stays positive (`+0.913` to `+0.485`) across $\rho_{\mathrm{inv}} \in [10^{-3}, 999]$; SIGReg inverts (`-0.867`) and collapses in amplitude (`tr Cov(z) = 0`) at $\rho_{\mathrm{inv}} = 999$ | `results/kl_and_collapse.tsv` |
-| **FashionMNIST Spectral Sweep** | `SmoothConvEncoder` ($d=32$, 5 seeds) | At $\lambda=0.50$, full $S_{1:32}$ inverts (`0.100` MNIST, `0.080` `PatchShuf`); $\log\sigma_1$ recovers `0.943` and `0.871`; documents $m_{\mathrm{ID}}^*$ degradation on $\lambda \in [0.70, 0.94]$ | `results/fmnist_unified.tsv`, `results/fmnist_per_sv.tsv` |
-| **CIFAR-10 Natural-Image Boundary** | `SmoothCIFARResNet` ($d=32$, 3 seeds) | `Top-1` fails on clean SVHN (`0.381–0.572`) and `PatchShuf` (`0.385–0.579`); pre-head Mahalanobis reaches `0.935` (`SVHN`, $\lambda=0.30$); verifies $c_B=13.75$ clip scaling | `results/cifar10_resnet.tsv` |
-| **Nyquist & Normalization Audits** | ResMLP / 3- & 6-layer ConvNets (3 seeds) | $t_{\max}=5, M=9$ aliases wide initializations near $2\pi/\Delta t = 10.05$; GroupNorm and Pre-LN drop clean MNIST AUROC by ~29 points at matched depth | `results/ablation_nyquist.tsv`, `results/ablation_norm_contrast.tsv` |
-| **Frozen DINOv2 Noise Audit** | `dinov2_vits14` & `dinov2_vitb14` ($n=500$) | Clean VJP-16 contrast shift matches $-d\ln 4$ within `1.4%` (`ViT-S/14`) and `2.9%` (`ViT-B/14`); $\sigma_{\mathrm{obs}}=0.30$ inflates SVHN VJP-16 by `+46.6` and `+24.9` points | `results/vit_noise_confound.tsv` |
+| **1D Variational Profiles** | 1D ResMLP & Monotone RBF Flow | At $\rho_{\mathrm{inv}}=4.0$, SIGReg forms a `+0.91` valley cliff vs. `-4.51` inside modes; KL keeps mode peaks (`+0.33`) above the valley (`-1.19`) | `results/variational_1d.tsv` |
+| **4D Phase Diagram & Bijective KL** | `RealNVP4D` & ResMLP ($D=4, d=4$, 3 seeds) | Sign inversion at $\rho_{\mathrm{inv}} \approx 0.55$; `RealNVP4D + SIGReg` drops to `-0.312` vs. `+0.939` for `RealNVP4D + KL`; `tr Cov(z) -> 0` at $\rho_{\mathrm{inv}} = 999$ while `RankMe` rebounds to `3.41/4` | `results/phase_diagram.tsv`, `results/kl_and_collapse.tsv` |
+| **FashionMNIST & Same-Layer Audit** | `SmoothConvEncoder` ($d=32$, 5 & 3 seeds) | At $\lambda=0.50$, $S_{1:32}$ (`0.100` MN, `0.080` Shuf) and $S_{1:256}(J_h)$ (`0.295`, `0.091`) invert; $\log\sigma_1(J_z)$ reaches `0.943` and `0.871`; exposes $\tau_{\mathrm{audit}}$ failure at $d=32$ | `results/fmnist_unified.tsv`, `results/fmnist_same_layer.tsv` |
+| **200-Epoch CIFAR-10 $2\times 2$ Views** | `CIFARResNet18` (200 ep, fused BN, 3 seeds) | `Geom` keeps SVHN Top-1 (`0.716`) and $h_{256}$ VJP-16 (`0.946`) positive; `Crop` or `ColorJitter` inverts them (`0.065`, `0.035` combined) while $h_{256}$ Maha hits `0.956` (`79.9%` LP) | `results/cifar10_200ep.tsv`, `results/cifar10_resnet.tsv` |
+| **Native $224\times 224$ Foundation JEPAs** | LeJEPA-S/B/16, I-JEPA-H/14, DINO, DINOv2 | Exact 64D JEPA-SCORE on ImageNet-1K LeJEPA-S/B/16 inverts on `Imagenette-PatchShuf` (`0.261`, `0.227`); same-layer CLS/patch Maha (`0.676–0.882` Shuf, `0.994–1.000` SVHN) and 0-shot $-\frac{1}{2}\|z\|_2^2$ (`0.958–0.996` SVHN) succeed | `results/foundation_jepa_vits.tsv` |
+| **Nyquist, Norm & Noise Audits** | 10-seed ResMLP, 3/6-layer Conv, DINOv2 | `9/10` $16\times$-init seeds alias at $t_{\max}=5, M=9$ (median `CovErr = 66.22`); GN/Pre-LN drop clean MNIST AUROC by `29` pts; $\sigma_{\mathrm{obs}}=0.30$ inflates SVHN VJP-16 to `0.963` | `results/ablation_nyquist.tsv`, `results/ablation_norm_contrast.tsv`, `results/vit_noise_confound.tsv` |
 
 ## Repository Layout
 
@@ -32,18 +30,20 @@ jepa-density-estimation/
 ├── src/jepa_score/
 │   ├── sigreg.py                    # LeJEPA loss and folded Epps-Pulley SIGReg
 │   ├── datasets.py                  # AnisotropicGMM, NoisySpiralManifold, ScaledDataset
-│   ├── models.py                    # SmoothResidualEncoder, RealNVP4D, SmoothConvEncoder, ResidualConv6Encoder, SmoothCIFARResNet
-│   ├── jacobian.py                  # Exact SVD, Gram-matrix image SVD, and orthonormal VJP sketch evaluators
-│   └── metrics.py                   # RankMe, CovErr, stratified splits, PatchShuf, Mahalanobis, bootstrap SEs
+│   ├── models.py                    # SmoothResidualEncoder, RealNVP4D, SmoothConvEncoder, ResidualConv6Encoder, CIFARResNet18
+│   ├── pretrained_vits.py           # Loaders for ImageNet-1K LeJEPA, I-JEPA, DINO, and DINOv2 ViTs
+│   ├── jacobian.py                  # Exact SVD, Gram-matrix image SVD, BackboneFeatureModule, and VJP sketch evaluators
+│   └── metrics.py                   # RankMe, CovErr, stratified splits, PatchShuf, SSL Mahalanobis, Deep k-NN, bootstrap SEs
 ├── scripts/
-│   ├── run_synthetic.py             # Reproduces synthetic phase diagram, KL vs SIGReg, spiral8, and Nyquist ledgers
-│   ├── run_vision.py                # Reproduces FashionMNIST, 2x2 normalization, CIFAR-10 ResNet, and DINOv2 ledgers
-│   ├── make_figures.py              # Generates paper/figures/fig1..fig4.pdf from results/*.tsv
-│   ├── build_paper.py               # Compiles double-blind main.pdf, optional preprint.pdf, and OpenReview zip
-│   ├── export_openreview_bundle.py  # Exports anonymized LaTeX bundle verified free of author/repo identifiers
+│   ├── run_synthetic.py             # 1D variational profiles, 4D phase diagram, RealNVP KL vs SIGReg, spiral8, 10-seed Nyquist
+│   ├── run_vision.py                # FashionMNIST, 2x2 normalization, CIFAR-10 B-scaling, DINOv2 noise, and unified entrypoint
+│   ├── run_extended_vision.py       # Same-layer FashionMNIST, 200-epoch CIFAR-10 2x2 ablation, and 224px foundation JEPAs
+│   ├── make_figures.py              # Generates native 5.5-inch vector PDFs (`paper/figures/fig1..fig4.pdf`, >=7.5pt)
+│   ├── build_paper.py               # Compiles double-blind main.pdf, optional preprint.pdf, and OpenReview archives
+│   ├── export_openreview_bundle.py  # Exports scrubbed double-blind LaTeX source and supplementary code/TSV archives
 │   └── lint.py                      # Enforces comment hygiene, test bar docstrings, and module size caps
 ├── tests/
-│   └── test_jepa_score.py           # Behavioural unit tests for SIGReg, scaling laws, Jacobians, and controls
+│   └── test_jepa_score.py           # Behavioural unit tests for SIGReg, scaling laws, BN fusion, Jacobians, Maha, and k-NN
 ├── results/                         # Deterministic TSV ledgers backing every figure and table
 └── paper/                           # LaTeX manuscript, verified BibTeX, style files, and vector PDF figures
 ```
@@ -65,11 +65,11 @@ uv run python scripts/make_figures.py
 uv run python scripts/build_paper.py --preprint --bundle
 ```
 
-- `paper/main.pdf` is compiled in double-blind review mode (`% \iclrfinalcopy`).
+- `paper/main.pdf` is compiled in double-blind review mode (`% \iclrfinalcopy`) with the standard ICLR running header.
 - `paper/preprint.pdf` (gitignored) compiles the non-anonymized preprint with author names and repository link.
-- `paper/iclr2027_anonymous_source.zip` (gitignored) packages the anonymized OpenReview LaTeX archive.
+- `paper/iclr2027_anonymous_source.zip` and `paper/iclr2027_anonymous_supplementary.zip` (gitignored) package the scrubbed OpenReview LaTeX and code+TSV archives.
 
-Re-run the full synthetic and vision experiment suites from scratch:
+Re-run the synthetic and vision experiment suites from scratch:
 
 ```bash
 uv run python scripts/run_synthetic.py --part all

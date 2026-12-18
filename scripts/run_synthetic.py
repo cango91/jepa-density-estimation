@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Synthetic benchmarks for phase transition, KL contrast, manifold embedding, and Nyquist aliasing."""
+"""Synthetic benchmarks for 1D variational profiles, phase transition, KL contrast, manifold embedding, and Nyquist aliasing."""
 
 from __future__ import annotations
 
@@ -11,6 +11,8 @@ from pathlib import Path
 
 import numpy as np
 import torch
+import torch.nn as nn
+import torch.nn.functional as F
 from scipy.stats import spearmanr
 
 from jepa_score.datasets import AnisotropicGMM, DensityDataset, NoisySpiralManifold, ScaledDataset
@@ -21,6 +23,160 @@ from jepa_score.sigreg import lejepa_loss, sigreg_epps_pulley
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RESULTS_DIR = REPO_ROOT / "results"
+
+
+class _Monotone1DFlow(nn.Module):
+    """Strictly increasing 1D map parameterized by positive softplus-RBF derivative."""
+
+    def __init__(self, num_centers: int = 64, bound: float = 3.5) -> None:
+        super().__init__()
+        self.register_buffer("centers", torch.linspace(-bound, bound, num_centers))
+        self.log_width = nn.Parameter(torch.tensor(math.log(0.22)))
+        self.weights = nn.Parameter(torch.zeros(num_centers))
+        self.base_log_slope = nn.Parameter(torch.tensor(0.0))
+        self.shift = nn.Parameter(torch.tensor(0.0))
+
+    def forward_and_deriv(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        x1 = x.squeeze(-1)
+        c = self.centers
+        w = torch.exp(self.log_width).clamp(0.06, 1.5)
+        # Integral of exp(-((u - c)/w)^2) du = 0.5 * sqrt(pi) * w * erf((x - c)/w).
+        diff = (x1.unsqueeze(-1) - c.unsqueeze(0)) / w
+        pos_w = F.softplus(self.weights) * 0.15
+        base = torch.exp(self.base_log_slope)
+        deriv = base + (torch.exp(-diff.pow(2)) * pos_w.unsqueeze(0)).sum(dim=-1)
+        val = self.shift + base * x1 + (0.5 * math.sqrt(math.pi) * w * torch.erf(diff) * pos_w.unsqueeze(0)).sum(dim=-1)
+        return val, deriv
+
+
+def run_variational_1d() -> None:
+    print("\n=== [0/5] 1D Variational Profiles: SIGReg Cliffs vs Mode-Folding vs KL ===")
+    rng = np.random.default_rng(2027)
+    n_tr = 12000
+    # Asymmetric bimodal mixture (weights 0.60, 0.40 at -1.5, +1.5; sigma_mode = 0.25).
+    sigma_m = 0.25
+    comps = rng.choice(2, size=n_tr, p=[0.60, 0.40])
+    means = np.array([-1.5, 1.5], dtype=np.float64)
+    x_tr = (means[comps] + rng.normal(0.0, sigma_m, size=n_tr)).astype(np.float32)[:, None]
+
+    # Symmetric bimodal mixture for the even mode-folding comparison.
+    comps_sym = rng.choice(2, size=n_tr, p=[0.50, 0.50])
+    x_sym = (means[comps_sym] + rng.normal(0.0, sigma_m, size=n_tr)).astype(np.float32)[:, None]
+
+    def pdf_bimodal(xg: np.ndarray, w0: float = 0.60) -> np.ndarray:
+        c = 1.0 / (math.sqrt(2.0 * math.pi) * sigma_m)
+        p0 = w0 * c * np.exp(-0.5 * ((xg + 1.5) / sigma_m) ** 2)
+        p1 = (1.0 - w0) * c * np.exp(-0.5 * ((xg - 1.5) / sigma_m) ** 2)
+        return p0 + p1
+
+    def train_1d_sigreg(x_data: np.ndarray, lam: float, aug: float, even_fold: bool = False, seed: int = 42) -> nn.Module:
+        torch.manual_seed(seed)
+        r = np.random.default_rng(seed)
+        base = SmoothResidualEncoder(in_dim=1, emb_dim=1, hidden_dim=96, num_layers=3)
+        if not even_fold:
+            # Initialize near identity so separated modes start distinct unless invariance collapses them.
+            with torch.no_grad():
+                base.out_proj.weight.mul_(0.5)
+
+        class _Wrap(nn.Module):
+            def __init__(self, net: nn.Module, fold: bool) -> None:
+                super().__init__()
+                self.net = net
+                self.fold = fold
+
+            def forward(self, u: torch.Tensor) -> torch.Tensor:
+                inp = torch.sqrt(u.pow(2) + 1e-6) if self.fold else u
+                return self.net(inp)
+
+        model = _Wrap(base, even_fold)
+        opt = torch.optim.AdamW(model.parameters(), lr=2e-3, weight_decay=0.0)
+        sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=1500, eta_min=1e-5)
+        for _ in range(1500):
+            ix = r.integers(0, len(x_data), size=512)
+            xb = torch.from_numpy(x_data[ix])
+            v1 = xb + torch.randn_like(xb) * aug
+            v2 = xb + torch.randn_like(xb) * aug
+            zv = torch.stack([model(v1), model(v2)], dim=0)
+            loss, _ = lejepa_loss(zv, lam=lam, num_slices=16, num_knots=33, pred_reduce="mean")
+            opt.zero_grad(set_to_none=True)
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            opt.step()
+            sched.step()
+        model.eval()
+        return model
+
+    # Low rho_inv = (0.15/0.85)*(0.06/0.25)^2 = 0.0102 (aligned) vs High rho_inv = (0.85/0.15)*(0.21/0.25)^2 = 4.00 (inverted).
+    m_sig_lo = train_1d_sigreg(x_tr, lam=0.85, aug=0.06, even_fold=False, seed=42)
+    m_sig_hi = train_1d_sigreg(x_tr, lam=0.15, aug=0.21, even_fold=False, seed=42)
+    m_fold_hi = train_1d_sigreg(x_sym, lam=0.15, aug=0.21, even_fold=True, seed=42)
+
+    torch.manual_seed(42)
+    r_kl = np.random.default_rng(42)
+    m_kl = _Monotone1DFlow()
+    opt_kl = torch.optim.AdamW(m_kl.parameters(), lr=5e-3, weight_decay=0.0)
+    sched_kl = torch.optim.lr_scheduler.CosineAnnealingLR(opt_kl, T_max=1500, eta_min=1e-5)
+    lam_hi, aug_hi = 0.15, 0.21
+    for _ in range(1500):
+        ix = r_kl.integers(0, len(x_tr), size=512)
+        xb = torch.from_numpy(x_tr[ix])
+        v1 = xb + torch.randn_like(xb) * aug_hi
+        v2 = xb + torch.randn_like(xb) * aug_hi
+        z1, d1 = m_kl.forward_and_deriv(v1)
+        z2, d2 = m_kl.forward_and_deriv(v2)
+        zm = 0.5 * (z1 + z2)
+        pred = 0.5 * ((z1 - zm).pow(2).mean() + (z2 - zm).pow(2).mean())
+        kl = (0.25 * (z1.pow(2) + z2.pow(2)) - 0.5 * (torch.log(d1) + torch.log(d2))).mean()
+        loss_kl = (1.0 - lam_hi) * pred + lam_hi * kl
+        opt_kl.zero_grad(set_to_none=True)
+        loss_kl.backward()
+        opt_kl.step()
+        sched_kl.step()
+
+    xg = np.linspace(-2.6, 2.6, 261, dtype=np.float32)
+    xt = torch.from_numpy(xg[:, None]).requires_grad_(True)
+
+    def eval_1d_fn(mod: nn.Module) -> tuple[np.ndarray, np.ndarray]:
+        y = mod(xt)
+        dy = torch.autograd.grad(y.sum(), xt)[0]
+        yn = y.detach().squeeze(-1).numpy()
+        dyn = np.maximum(np.abs(dy.detach().squeeze(-1).numpy()), 1e-6)
+        return yn, np.log(dyn)
+
+    f_lo, ls_lo = eval_1d_fn(m_sig_lo)
+    f_hi, ls_hi = eval_1d_fn(m_sig_hi)
+    f_fd, ls_fd = eval_1d_fn(m_fold_hi)
+    with torch.no_grad():
+        z_kl_t, d_kl_t = m_kl.forward_and_deriv(torch.from_numpy(xg[:, None]))
+        f_kl = z_kl_t.numpy()
+        ls_kl = np.log(np.maximum(d_kl_t.numpy(), 1e-6))
+
+    log_p = np.log(np.maximum(pdf_bimodal(xg, 0.60), 1e-30))
+    rows: list[dict[str, object]] = []
+    for i, xv in enumerate(xg):
+        rows.append(
+            {
+                "x": round(float(xv), 4),
+                "log_p": round(float(log_p[i]), 5),
+                "f_sigreg_aligned": round(float(f_lo[i]), 5),
+                "log_slope_sigreg_aligned": round(float(ls_lo[i]), 5),
+                "f_sigreg_inverted": round(float(f_hi[i]), 5),
+                "log_slope_sigreg_inverted": round(float(ls_hi[i]), 5),
+                "f_kl_high_rho": round(float(f_kl[i]), 5),
+                "log_slope_kl_high_rho": round(float(ls_kl[i]), 5),
+                "f_sigreg_folded": round(float(f_fd[i]), 5),
+                "log_slope_sigreg_folded": round(float(ls_fd[i]), 5),
+            }
+        )
+    out = RESULTS_DIR / "variational_1d.tsv"
+    write_tsv(out, rows)
+    idx_val = int(np.argmin(np.abs(xg - 0.0)))
+    idx_m1 = int(np.argmin(np.abs(xg + 1.5)))
+    print(
+        f"  SIGReg (rho=4.0): log|f'(-1.5)|={ls_hi[idx_m1]:+.2f} vs valley log|f'(0)|={ls_hi[idx_val]:+.2f} "
+        f"| KL (rho=4.0): log|f'(-1.5)|={ls_kl[idx_m1]:+.2f} vs valley log|f'(0)|={ls_kl[idx_val]:+.2f}"
+    )
+    print(f"  Saved: {out}")
 
 
 def train_resmlp(
@@ -61,7 +217,7 @@ def train_resmlp(
     return model
 
 
-def eval_resmlp(model: SmoothResidualEncoder, x_test: np.ndarray, lp_test: np.ndarray) -> dict[str, float]:
+def eval_resmlp(model: nn.Module, x_test: np.ndarray, lp_test: np.ndarray) -> dict[str, float]:
     ev = evaluate_exact_jacobians(model, x_test, device=torch.device("cpu"))
     z = ev.z
     s_pure = ev.jepa_score
@@ -89,7 +245,7 @@ def write_tsv(path: Path, rows: list[dict[str, object]]) -> None:
 
 
 def run_phase_diagram() -> None:
-    print("\n=== [1/4] 2x2 Scale-Invariance Ablation on 4D AnisotropicGMM ===")
+    print("\n=== [1/5] 2x2 Scale-Invariance Ablation on 4D AnisotropicGMM ===")
     base_ds = AnisotropicGMM(dim=4, seed=0)
     base_mode = 0.22
     lams = [0.05, 0.15, 0.30, 0.50, 0.70, 0.85]
@@ -169,7 +325,7 @@ def run_phase_diagram() -> None:
 
 
 def run_kl_and_collapse() -> None:
-    print("\n=== [2/4] 4D RealNVP KL vs SIGReg Across rho_inv in [1e-3, 999] ===")
+    print("\n=== [2/5] 4D RealNVP (KL vs SIGReg) & ResMLP SIGReg Across rho_inv in [1e-3, 999] ===")
     ds = AnisotropicGMM(dim=4, seed=0)
     base_mode = 0.22
     x_te = ds.sample(1000, np.random.default_rng(777))
@@ -195,33 +351,34 @@ def run_kl_and_collapse() -> None:
     for lam, aug in grid:
         rho_inv = ((1.0 - lam) / lam) * ((aug / base_mode) ** 2)
         kl_sp, kl_cov, kl_std, kl_rm, kl_tr = [], [], [], [], []
+        fsg_sp, fsg_cov, fsg_std, fsg_rm, fsg_tr = [], [], [], [], []
         sg_sp, sg_cov, sg_std, sg_rm, sg_tr = [], [], [], [], []
 
         for sd in seeds:
             torch.manual_seed(sd)
             rng = np.random.default_rng(sd)
             x_tr = ds.sample(10000, rng)
-            flow = RealNVP4D()
-            opt = torch.optim.AdamW(flow.parameters(), lr=2e-3, betas=(0.9, 0.95), eps=1e-10, weight_decay=0.0)
+            flow_kl = RealNVP4D()
+            opt = torch.optim.AdamW(flow_kl.parameters(), lr=2e-3, betas=(0.9, 0.95), eps=1e-10, weight_decay=0.0)
             sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=1000, eta_min=1e-5)
             for _ in range(1000):
                 idx = rng.integers(0, len(x_tr), size=256)
                 xb = torch.from_numpy(x_tr[idx])
                 v1 = xb + torch.randn_like(xb) * aug
                 v2 = xb + torch.randn_like(xb) * aug
-                z1, ld1 = flow.forward_with_logdet(v1)
-                z2, ld2 = flow.forward_with_logdet(v2)
+                z1, ld1 = flow_kl.forward_with_logdet(v1)
+                z2, ld2 = flow_kl.forward_with_logdet(v2)
                 zm = 0.5 * (z1 + z2)
                 pred = 0.5 * ((z1 - zm).pow(2).mean() + (z2 - zm).pow(2).mean())
                 kl = (0.25 * (z1.pow(2).sum(-1) + z2.pow(2).sum(-1)) - 0.5 * (ld1 + ld2)).mean() / 4.0
                 loss = (1.0 - lam) * pred + lam * kl
                 opt.zero_grad(set_to_none=True)
                 loss.backward()
-                torch.nn.utils.clip_grad_norm_(flow.parameters(), 1.0)
+                torch.nn.utils.clip_grad_norm_(flow_kl.parameters(), 1.0)
                 opt.step()
                 sched.step()
             with torch.no_grad():
-                zt, ldt = flow.forward_with_logdet(torch.from_numpy(x_te))
+                zt, ldt = flow_kl.forward_with_logdet(torch.from_numpy(x_te))
                 zn = zt.numpy()
                 ldn = ldt.numpy()
                 covn = ldn - 0.5 * np.sum(zn**2, axis=-1)
@@ -230,6 +387,34 @@ def run_kl_and_collapse() -> None:
             kl_std.append(float(np.std(ldn, ddof=1)))
             kl_rm.append(rankme(zn))
             kl_tr.append(float(np.trace(np.cov(zn, rowvar=False))))
+
+            # Bijective RealNVP4D trained with the exact same SIGReg objective (eliminates architecture confound).
+            torch.manual_seed(sd)
+            rng_fs = np.random.default_rng(sd)
+            x_tr_fs = ds.sample(10000, rng_fs)
+            flow_sg = RealNVP4D()
+            opt_fs = torch.optim.AdamW(flow_sg.parameters(), lr=2e-3, betas=(0.9, 0.95), eps=1e-10, weight_decay=0.0)
+            sched_fs = torch.optim.lr_scheduler.CosineAnnealingLR(opt_fs, T_max=1000, eta_min=1e-5)
+            for _ in range(1000):
+                idx_fs = rng_fs.integers(0, len(x_tr_fs), size=256)
+                views_fs = ds.sample_views(x_tr_fs[idx_fs], num_views=2, aug_sigma=aug, rng=rng_fs)
+                zv_fs = flow_sg(torch.from_numpy(views_fs).reshape(512, 4)).reshape(2, 256, 4)
+                loss_fs, _ = lejepa_loss(zv_fs, lam=lam, num_slices=96, num_knots=33, pred_reduce="mean")
+                opt_fs.zero_grad(set_to_none=True)
+                loss_fs.backward()
+                torch.nn.utils.clip_grad_norm_(flow_sg.parameters(), 1.0)
+                opt_fs.step()
+                sched_fs.step()
+            with torch.no_grad():
+                zt_fs, ldt_fs = flow_sg.forward_with_logdet(torch.from_numpy(x_te))
+                zn_fs = zt_fs.numpy()
+                ldn_fs = ldt_fs.numpy()
+                covn_fs = ldn_fs - 0.5 * np.sum(zn_fs**2, axis=-1)
+            fsg_sp.append(float(spearmanr(ldn_fs, lp_te).statistic))
+            fsg_cov.append(float(spearmanr(covn_fs, lp_te).statistic))
+            fsg_std.append(float(np.std(ldn_fs, ddof=1)))
+            fsg_rm.append(rankme(zn_fs))
+            fsg_tr.append(float(np.trace(np.cov(zn_fs, rowvar=False))))
 
             enc = train_resmlp(ds, lam=lam, aug_sigma=aug, weight_decay=0.0, seed=sd)
             ev_m = eval_resmlp(enc, x_te, lp_te)
@@ -250,6 +435,12 @@ def run_kl_and_collapse() -> None:
             "kl_logdet_std_sd": round(sample_sd(kl_std), 4),
             "kl_rankme": round(float(np.mean(kl_rm)), 3),
             "kl_tr_cov_z": round(float(np.mean(kl_tr)), 4),
+            "flow_sigreg_sp_pure": round(float(np.mean(fsg_sp)), 4),
+            "flow_sigreg_sp_pure_sd": round(sample_sd(fsg_sp), 4),
+            "flow_sigreg_sp_cov": round(float(np.mean(fsg_cov)), 4),
+            "flow_sigreg_logdet_std": round(float(np.mean(fsg_std)), 4),
+            "flow_sigreg_rankme": round(float(np.mean(fsg_rm)), 3),
+            "flow_sigreg_tr_cov_z": round(float(np.mean(fsg_tr)), 5),
             "sigreg_sp_pure": round(float(np.mean(sg_sp)), 4),
             "sigreg_sp_pure_sd": round(sample_sd(sg_sp), 4),
             "sigreg_sp_cov": round(float(np.mean(sg_cov)), 4),
@@ -261,8 +452,9 @@ def run_kl_and_collapse() -> None:
         }
         rows.append(r)
         print(
-            f"  rho={rho_inv:8.3f} | KL={r['kl_sp_pure']:+.4f}±{r['kl_sp_pure_sd']:.3f} | "
-            f"SIGReg={r['sigreg_sp_pure']:+.4f}±{r['sigreg_sp_pure_sd']:.3f} (RankMe={r['sigreg_rankme']:.2f}, trCov={r['sigreg_tr_cov_z']:.5f})"
+            f"  rho={rho_inv:8.3f} | Flow-KL={r['kl_sp_pure']:+.4f}±{r['kl_sp_pure_sd']:.3f} | "
+            f"Flow-SIGReg={r['flow_sigreg_sp_pure']:+.4f}±{r['flow_sigreg_sp_pure_sd']:.3f} | "
+            f"MLP-SIGReg={r['sigreg_sp_pure']:+.4f}±{r['sigreg_sp_pure_sd']:.3f}"
         )
 
     out = RESULTS_DIR / "kl_and_collapse.tsv"
@@ -271,7 +463,7 @@ def run_kl_and_collapse() -> None:
 
 
 def run_spiral8() -> None:
-    print("\n=== [3/4] Non-Invertible Manifold Sweep: spiral8 (D=8, d=4) ===")
+    print("\n=== [3/5] Non-Invertible Manifold Sweep: spiral8 (D=8, d=4) ===")
     ds = NoisySpiralManifold(ambient_dim=8, noise_std=0.18, seed=0)
     x_te = ds.sample(1000, np.random.default_rng(777))
     lp_te = ds.log_prob(x_te)
@@ -301,11 +493,11 @@ def run_spiral8() -> None:
 
 
 def run_nyquist() -> None:
-    print("\n=== [4/4] Epps-Pulley Nyquist Quadrature Ablation ===")
+    print("\n=== [4/5] 10-Seed Epps-Pulley Nyquist Quadrature Ablation ===")
     ds = AnisotropicGMM(dim=4, seed=0)
     x_te = ds.sample(1000, np.random.default_rng(777))
     knots_list = [9, 17, 33, 65]
-    seeds = [42, 43, 44]
+    seeds = list(range(42, 52))
     rows: list[dict[str, object]] = []
 
     for t_max in [3.0, 5.0]:
@@ -394,23 +586,35 @@ def run_nyquist() -> None:
                 "num_knots": m_knots,
                 "nyquist_half_period": round(nyq_half, 2),
                 "alias_period": round(alias_per, 2),
+                "n_seeds": len(seeds),
                 "enc_std1x_max_z": round(float(np.mean(e1x_max)), 2),
                 "enc_std1x_cov_err": round(float(np.mean(e1x_ce)), 4),
                 "enc_std1x_cov_err_sd": round(sample_sd(e1x_ce), 4),
+                "enc_std1x_cov_err_med": round(float(np.median(e1x_ce)), 4),
                 "enc_wide8x_max_z": round(float(np.mean(e8x_max)), 2),
                 "enc_wide8x_cov_err": round(float(np.mean(e8x_ce)), 4),
                 "enc_wide8x_cov_err_sd": round(sample_sd(e8x_ce), 4),
+                "enc_wide8x_cov_err_med": round(float(np.median(e8x_ce)), 4),
+                "enc_wide8x_aliased_seeds": sum(1 for v in e8x_ce if v > 1.0),
+                "enc_wide8x_seeds": ",".join(f"{v:.4f}" for v in e8x_ce),
                 "enc_wide16x_escaped_pct": round(float(np.mean(e16x_esc)), 2),
                 "enc_wide16x_cov_err": round(float(np.mean(e16x_ce)), 4),
                 "enc_wide16x_cov_err_sd": round(sample_sd(e16x_ce), 4),
+                "enc_wide16x_cov_err_med": round(float(np.median(e16x_ce)), 4),
+                "enc_wide16x_aliased_seeds": sum(1 for v in e16x_ce if v > 2.0),
+                "enc_wide16x_seeds": ",".join(f"{v:.4f}" for v in e16x_ce),
                 "direct_escaped_pct": round(float(np.mean(dz_esc)), 2),
                 "direct_cov_err": round(float(np.mean(dz_ce)), 4),
                 "direct_cov_err_sd": round(sample_sd(dz_ce), 4),
+                "direct_cov_err_med": round(float(np.median(dz_ce)), 4),
+                "direct_seeds": ",".join(f"{v:.4f}" for v in dz_ce),
             }
             rows.append(r)
             print(
                 f"  t_max={t_max:3.1f} M={m_knots:2d} | 1x={r['enc_std1x_cov_err']:.3f} | "
-                f"8x={r['enc_wide8x_cov_err']:.3f} | 16x={r['enc_wide16x_cov_err']:.3f} | DirectZ={r['direct_cov_err']:.3f}"
+                f"8x={r['enc_wide8x_cov_err']:.3f}±{r['enc_wide8x_cov_err_sd']:.3f} (med {r['enc_wide8x_cov_err_med']:.3f}) | "
+                f"16x={r['enc_wide16x_cov_err']:.2f}±{r['enc_wide16x_cov_err_sd']:.2f} (med {r['enc_wide16x_cov_err_med']:.3f}, {r['enc_wide16x_aliased_seeds']}/10>2) | "
+                f"DirectZ={r['direct_cov_err']:.2f}±{r['direct_cov_err_sd']:.2f}"
             )
 
     out = RESULTS_DIR / "ablation_nyquist.tsv"
@@ -420,9 +624,11 @@ def run_nyquist() -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--part", choices=["all", "phase", "kl", "spiral", "nyquist"], default="all")
+    parser.add_argument("--part", choices=["all", "1d", "phase", "kl", "spiral", "nyquist"], default="all")
     args = parser.parse_args()
     t0 = time.perf_counter()
+    if args.part in ("all", "1d"):
+        run_variational_1d()
     if args.part in ("all", "phase"):
         run_phase_diagram()
     if args.part in ("all", "kl"):

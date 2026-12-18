@@ -2,6 +2,7 @@
 
 from jepa_score.datasets import AnisotropicGMM, DensityDataset, NoisySpiralManifold, ScaledDataset
 from jepa_score.jacobian import (
+    BackboneFeatureModule,
     ImageScoreEval,
     PointwiseJacobianEval,
     eval_vit_vjp_spectrum,
@@ -15,6 +16,7 @@ from jepa_score.metrics import (
     bootstrap_auroc_se,
     bootstrap_spearman_se,
     covariance_error,
+    fit_knn_scorer,
     fit_mahalanobis_scorer,
     make_patch_shuffled,
     rankme,
@@ -23,6 +25,8 @@ from jepa_score.metrics import (
 )
 from jepa_score.models import (
     AffineCoupling4D,
+    BNResBlock,
+    CIFARResNet18,
     RealNVP4D,
     ResidualConv6Encoder,
     SmoothCIFARResNet,
@@ -30,15 +34,30 @@ from jepa_score.models import (
     SmoothResBlock,
     SmoothResidualEncoder,
 )
+from jepa_score.pretrained_vits import (
+    FeatureTapModule,
+    PretrainedIJEPAViT,
+    PretrainedLeJEPAViT,
+    load_dino_vit_in1k,
+    load_dinov2_vit,
+    load_ijepa_vit_in1k,
+    load_lejepa_vit_in1k,
+)
 from jepa_score.sigreg import lejepa_loss, sigreg_epps_pulley
 
 __all__ = [
     "AffineCoupling4D",
     "AnisotropicGMM",
+    "BNResBlock",
+    "BackboneFeatureModule",
+    "CIFARResNet18",
     "DensityDataset",
+    "FeatureTapModule",
     "ImageScoreEval",
     "NoisySpiralManifold",
     "PointwiseJacobianEval",
+    "PretrainedIJEPAViT",
+    "PretrainedLeJEPAViT",
     "RealNVP4D",
     "ResidualConv6Encoder",
     "ScaledDataset",
@@ -54,8 +73,13 @@ __all__ = [
     "evaluate_exact_jacobians",
     "evaluate_vjp_sketch",
     "exact_sv_and_z",
+    "fit_knn_scorer",
     "fit_mahalanobis_scorer",
     "lejepa_loss",
+    "load_dino_vit_in1k",
+    "load_dinov2_vit",
+    "load_ijepa_vit_in1k",
+    "load_lejepa_vit_in1k",
     "make_patch_shuffled",
     "rankme",
     "sample_sd",

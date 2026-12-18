@@ -68,15 +68,52 @@ def make_patch_shuffled(imgs: torch.Tensor, grid: int = 4, seed: int = 999) -> t
     return out.reshape(n, grid, grid, c, ph, pw).permute(0, 3, 1, 4, 2, 5).reshape(n, c, h, w).contiguous()
 
 
-def fit_mahalanobis_scorer(h_fit: np.ndarray, reg: float = 0.1) -> Callable[[np.ndarray], np.ndarray]:
-    """Fit a shrinkage-regularized Gaussian log-density score `-0.5 * (h - mu)^T Sigma^{-1} (h - mu)`."""
-    mu = h_fit.mean(0, keepdims=True).astype(np.float32)
-    hc = h_fit - mu
-    prec = np.linalg.inv((hc.T @ hc) / max(1, len(h_fit) - 1) + reg * np.eye(h_fit.shape[1])).astype(np.float32)
+def fit_mahalanobis_scorer(
+    h_fit: np.ndarray,
+    reg: float = 0.1,
+    l2_normalize: bool = False,
+) -> Callable[[np.ndarray], np.ndarray]:
+    """Fit a single-cluster SSL Mahalanobis score `-0.5 * (h - mu)^T Sigma^{-1} (h - mu)` (Sehwag et al., 2021)."""
+    x_fit = h_fit.astype(np.float32)
+    if l2_normalize:
+        x_fit = x_fit / np.maximum(np.linalg.norm(x_fit, axis=1, keepdims=True), 1e-8)
+    mu = x_fit.mean(0, keepdims=True).astype(np.float32)
+    hc = x_fit - mu
+    cov = (hc.T @ hc) / max(1, len(x_fit) - 1)
+    d = x_fit.shape[1]
+    avg_var = max(float(np.trace(cov)) / float(d), 1e-6)
+    prec = np.linalg.inv(cov + (reg * avg_var) * np.eye(d, dtype=np.float32)).astype(np.float32)
 
     def score_fn(h: np.ndarray) -> np.ndarray:
-        d = h - mu
-        return (-0.5 * np.einsum("ni,ij,nj->n", d, prec, d)).astype(np.float32)
+        xh = h.astype(np.float32)
+        if l2_normalize:
+            xh = xh / np.maximum(np.linalg.norm(xh, axis=1, keepdims=True), 1e-8)
+        diff = xh - mu
+        return (-0.5 * np.einsum("ni,ij,nj->n", diff, prec, diff)).astype(np.float32)
+
+    return score_fn
+
+
+def fit_knn_scorer(
+    h_fit: np.ndarray,
+    k: int = 50,
+    l2_normalize: bool = True,
+) -> Callable[[np.ndarray], np.ndarray]:
+    """Fit non-parametric k-NN OOD score `-||h_norm - h_{(k)}||_2` (Sun et al., 2022)."""
+    bank = h_fit.astype(np.float32)
+    if l2_normalize:
+        bank = bank / np.maximum(np.linalg.norm(bank, axis=1, keepdims=True), 1e-8)
+    k_eff = min(max(1, k), len(bank))
+    b_norm2 = np.sum(bank**2, axis=1)
+
+    def score_fn(h: np.ndarray) -> np.ndarray:
+        q = h.astype(np.float32)
+        if l2_normalize:
+            q = q / np.maximum(np.linalg.norm(q, axis=1, keepdims=True), 1e-8)
+        q_norm2 = np.sum(q**2, axis=1, keepdims=True)
+        sq_d = np.maximum(q_norm2 + b_norm2[None, :] - 2.0 * (q @ bank.T), 0.0)
+        kth_sq = np.partition(sq_d, kth=k_eff - 1, axis=1)[:, k_eff - 1]
+        return (-np.sqrt(kth_sq)).astype(np.float32)
 
     return score_fn
 

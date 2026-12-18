@@ -1,0 +1,205 @@
+"""Loaders for ImageNet-1K pretrained LeJEPA, I-JEPA, DINO, and DINOv2 Vision Transformers."""
+
+from __future__ import annotations
+
+import warnings
+from typing import Literal
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+from huggingface_hub import hf_hub_download
+from safetensors.torch import load_file
+from transformers import AutoModel
+
+
+class _ViTv2Attention(nn.Module):
+    def __init__(self, dim: int, num_heads: int) -> None:
+        super().__init__()
+        self.num_heads = num_heads
+        self.qkv = nn.Linear(dim, dim * 3, bias=True)
+        self.proj = nn.Linear(dim, dim, bias=True)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        bsz, seq_len, dim = x.shape
+        qkv = self.qkv(x).reshape(bsz, seq_len, 3, self.num_heads, dim // self.num_heads).permute(2, 0, 3, 1, 4)
+        q, k, v = qkv.unbind(0)
+        out = F.scaled_dot_product_attention(q, k, v).transpose(1, 2).reshape(bsz, seq_len, dim)
+        return self.proj(out)
+
+
+class _ViTv2Mlp(nn.Module):
+    def __init__(self, dim: int, hidden_dim: int) -> None:
+        super().__init__()
+        self.fc1 = nn.Linear(dim, hidden_dim, bias=True)
+        self.fc2 = nn.Linear(hidden_dim, dim, bias=True)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.fc2(F.gelu(self.fc1(x)))
+
+
+class _ViTv2Block(nn.Module):
+    def __init__(self, dim: int, num_heads: int, mlp_ratio: int = 4) -> None:
+        super().__init__()
+        self.norm1 = nn.LayerNorm(dim, eps=1e-6)
+        self.attn = _ViTv2Attention(dim, num_heads)
+        self.norm2 = nn.LayerNorm(dim, eps=1e-6)
+        self.mlp = _ViTv2Mlp(dim, dim * mlp_ratio)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        x = x + self.attn(self.norm1(x))
+        return x + self.mlp(self.norm2(x))
+
+
+class _PatchEmbed(nn.Module):
+    def __init__(self, patch_size: int, embed_dim: int) -> None:
+        super().__init__()
+        self.proj = nn.Conv2d(3, embed_dim, kernel_size=patch_size, stride=patch_size, bias=True)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.proj(x).flatten(2).transpose(1, 2)
+
+
+class _ProjectorMLP(nn.Module):
+    def __init__(self, in_dim: int, hidden_dim: int = 2048, out_dim: int = 64) -> None:
+        super().__init__()
+        self.mlp = nn.Sequential(
+            nn.Linear(in_dim, hidden_dim, bias=True),
+            nn.GELU(),
+            nn.Linear(hidden_dim, hidden_dim, bias=True),
+            nn.GELU(),
+            nn.Linear(hidden_dim, out_dim, bias=True),
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.mlp(x)
+
+
+class PretrainedLeJEPAViT(nn.Module):
+    """ImageNet-1K 300-epoch ViT exposing both LayerNorm CLS and 64D SIGReg head."""
+
+    def __init__(
+        self,
+        embed_dim: int = 384,
+        depth: int = 12,
+        num_heads: int = 6,
+        patch_size: int = 16,
+        img_size: int = 224,
+        head_dim: int | None = 64,
+    ) -> None:
+        super().__init__()
+        num_patches = (img_size // patch_size) ** 2
+        self.embed_dim = embed_dim
+        self.head_dim = head_dim
+        self.patch_size = patch_size
+        self.cls_token = nn.Parameter(torch.zeros(1, 1, embed_dim))
+        self.pos_embed = nn.Parameter(torch.zeros(1, 1 + num_patches, embed_dim))
+        self.patch_embed = _PatchEmbed(patch_size=patch_size, embed_dim=embed_dim)
+        self.blocks = nn.ModuleList([_ViTv2Block(embed_dim, num_heads) for _ in range(depth)])
+        self.norm = nn.LayerNorm(embed_dim, eps=1e-6)
+        self.cva_module_proj = _ProjectorMLP(embed_dim, 2048, head_dim) if head_dim is not None else None
+
+    def encode_cls(self, x: torch.Tensor) -> torch.Tensor:
+        bsz, _, height, width = x.shape
+        tokens = self.patch_embed(x)
+        cls = self.cls_token.expand(bsz, -1, -1)
+        pos = self.pos_embed
+        if tokens.shape[1] != pos.shape[1] - 1:
+            side_src = int((pos.shape[1] - 1) ** 0.5)
+            patch_pos = pos[:, 1:].reshape(1, side_src, side_src, self.embed_dim).permute(0, 3, 1, 2)
+            patch_pos = F.interpolate(
+                patch_pos,
+                size=(height // self.patch_size, width // self.patch_size),
+                mode="bicubic",
+                align_corners=False,
+            )
+            pos = torch.cat([pos[:, :1], patch_pos.permute(0, 2, 3, 1).reshape(1, -1, self.embed_dim)], dim=1)
+        seq = torch.cat([cls, tokens], dim=1) + pos
+        for blk in self.blocks:
+            seq = blk(seq)
+        return self.norm(seq[:, 0])
+
+    def encode_head(self, x: torch.Tensor) -> torch.Tensor:
+        if self.cva_module_proj is None:
+            raise RuntimeError("This checkpoint has no SIGReg projection head.")
+        return self.cva_module_proj(self.encode_cls(x))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.encode_head(x) if self.cva_module_proj is not None else self.encode_cls(x)
+
+
+class FeatureTapModule(nn.Module):
+    """Thin `nn.Module` view selecting either backbone CLS or projected head output."""
+
+    def __init__(self, base: PretrainedLeJEPAViT, tap: Literal["cls", "head"]) -> None:
+        super().__init__()
+        self.base = base
+        self.tap = tap
+        self.emb_dim = base.embed_dim if tap == "cls" else int(base.head_dim or base.embed_dim)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.base.encode_cls(x) if self.tap == "cls" else self.base.encode_head(x)
+
+
+class PretrainedIJEPAViT(nn.Module):
+    """Wrapper around HuggingFace I-JEPA returning mean-pooled patch embeddings."""
+
+    def __init__(self, hf_model: nn.Module, emb_dim: int) -> None:
+        super().__init__()
+        self.hf_model = hf_model
+        self.emb_dim = emb_dim
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.hf_model(pixel_values=x).last_hidden_state.mean(dim=1)
+
+
+def load_lejepa_vit_in1k(variant: Literal["s16", "b16"] = "s16") -> PretrainedLeJEPAViT:
+    """Load 300-epoch ImageNet-1K LeJEPA ViT-S/16 or ViT-B/16 (`OK-AI/lejepa-vit*-pretrain-in1k`)."""
+    repo = f"OK-AI/lejepa-vit{variant}-pretrain-in1k"
+    dim, heads = (384, 6) if variant == "s16" else (768, 12)
+    model = PretrainedLeJEPAViT(embed_dim=dim, depth=12, num_heads=heads, patch_size=16, img_size=224, head_dim=64)
+    raw_sd = load_file(hf_hub_download(repo, "model.safetensors"))
+    clean_sd = {k.removeprefix("backbone."): v for k, v in raw_sd.items() if k.startswith("backbone.")}
+    model.load_state_dict(clean_sd, strict=True)
+    model.eval()
+    for p in model.parameters():
+        p.requires_grad_(False)
+    return model
+
+
+def load_dino_vit_in1k(variant: Literal["s16", "b16"] = "s16") -> PretrainedLeJEPAViT:
+    """Load architecture-matched 300-epoch ImageNet-1K DINO ViT (`OK-AI/dino-vit*-pretrain-in1k`)."""
+    repo = f"OK-AI/dino-vit{variant}-pretrain-in1k"
+    dim, heads = (384, 6) if variant == "s16" else (768, 12)
+    model = PretrainedLeJEPAViT(embed_dim=dim, depth=12, num_heads=heads, patch_size=16, img_size=224, head_dim=None)
+    raw_sd = load_file(hf_hub_download(repo, "model.safetensors"))
+    clean_sd = {
+        k.removeprefix("backbone."): v
+        for k, v in raw_sd.items()
+        if k.startswith("backbone.") and not k.startswith("backbone.cva_module_proj.")
+    }
+    model.load_state_dict(clean_sd, strict=True)
+    model.eval()
+    for p in model.parameters():
+        p.requires_grad_(False)
+    return model
+
+
+def load_ijepa_vit_in1k(repo_id: str = "facebook/ijepa_vith14_1k") -> PretrainedIJEPAViT:
+    """Load official Meta ImageNet-1K I-JEPA ViT (`facebook/ijepa_vith14_1k`, d=1280)."""
+    hf_m = AutoModel.from_pretrained(repo_id, attn_implementation="sdpa")
+    hf_m.eval()
+    for p in hf_m.parameters():
+        p.requires_grad_(False)
+    return PretrainedIJEPAViT(hf_m, emb_dim=int(hf_m.config.hidden_size))
+
+
+def load_dinov2_vit(arch: str = "dinov2_vits14") -> nn.Module:
+    """Load frozen Meta DINOv2 ViT from `torch.hub` with optional xFormers warnings suppressed."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = torch.hub.load("facebookresearch/dinov2", arch, verbose=False)
+    model.eval()
+    for p in model.parameters():
+        p.requires_grad_(False)
+    return model

@@ -1,7 +1,7 @@
 [project]
 name = "jepa-density-estimation"
 version = "0.1.0"
-description = "Sign inversion, spectral collapse, and evaluation confounders in Jacobian density estimation for JEPAs (JEPA-SCORE and LeJEPA + SIGReg)."
+description = "Full-rank sign inversion, spectral ordering, and evaluation confounders in Jacobian density estimation for JEPAs (JEPA-SCORE and LeJEPA + SIGReg)."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.11,<3.14"
@@ -11,6 +11,9 @@ dependencies = [
     "scipy>=1.13",
     "matplotlib>=3.9",
     "scikit-learn>=1.5",
+    "huggingface-hub>=2.7.0",
+    "safetensors>=0.8.0",
+    "transformers>=5.27.1",
 ]
 
 [project.optional-dependencies]

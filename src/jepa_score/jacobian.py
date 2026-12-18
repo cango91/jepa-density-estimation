@@ -203,6 +203,18 @@ def eval_vit_vjp_spectrum(
     return np.concatenate(z_l, axis=0).astype(np.float32), np.concatenate(sv_l, axis=0).astype(np.float32)
 
 
+class BackboneFeatureModule(nn.Module):
+    """Module adapter exposing `encoder.encode_features(x)` for same-layer Jacobian scoring."""
+
+    def __init__(self, encoder: nn.Module, emb_dim: int) -> None:
+        super().__init__()
+        self.encoder = encoder
+        self.emb_dim = emb_dim
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.encoder.encode_features(x)  # type: ignore[operator]
+
+
 def select_id_eigengap_m(sv_id_val: np.ndarray, max_m: int = 8, sv_floor: float = SV_FLOOR) -> int:
     """Select truncation prefix `m in {1, ..., max_m}` maximizing the mean ID log-singular-value gap."""
     mean_lsv = np.mean(np.log(np.maximum(sv_id_val, sv_floor)), axis=0)

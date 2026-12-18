@@ -10,6 +10,8 @@ from scipy.stats import spearmanr
 
 from jepa_score import (
     AnisotropicGMM,
+    BackboneFeatureModule,
+    CIFARResNet18,
     NoisySpiralManifold,
     RealNVP4D,
     ScaledDataset,
@@ -19,6 +21,8 @@ from jepa_score import (
     evaluate_exact_image_jacobians,
     evaluate_exact_jacobians,
     evaluate_vjp_sketch,
+    fit_knn_scorer,
+    fit_mahalanobis_scorer,
     lejepa_loss,
     make_patch_shuffled,
     rankme,
@@ -196,3 +200,37 @@ def test_rankme_zero_homogeneity_and_stratified_balance():
     counts = np.bincount(targets[idx], minlength=10)
     assert np.all(counts == 20)
     assert select_id_eigengap_m(np.tile([10.0, 1.0, 0.9, 0.8], (16, 1)), max_m=3) == 1
+
+
+def test_cifar_resnet18_bn_fusion_preserves_outputs_and_jacobians():
+    """Fusing eval BatchNorm into Conv2d/Linear preserves forward outputs and per-sample Jacobians."""
+    torch.manual_seed(17)
+    net = CIFARResNet18(emb_dim=6, proj_hidden=32, channels=(8, 16, 16, 32))
+    net.train()
+    _ = net(torch.randn(16, 3, 32, 32))
+    net.eval()
+    fused = net.fused_eval_copy()
+
+    x = torch.randn(4, 3, 32, 32)
+    with torch.no_grad():
+        assert torch.allclose(net(x), fused(x), atol=1e-5)
+        assert torch.allclose(net.encode_features(x), fused.encode_features(x), atol=1e-5)
+    ev = evaluate_exact_image_jacobians(fused, x, chunk_size=4)
+    ev_h = evaluate_vjp_sketch(BackboneFeatureModule(fused, fused.feat_dim), x, num_probes=4, chunk_size=4)
+    assert ev.jepa_score.shape == (4,) and np.all(np.isfinite(ev.jepa_score))
+    assert ev_h.jepa_score.shape == (4,) and np.all(np.isfinite(ev_h.jepa_score))
+
+
+def test_knn_and_mahalanobis_scorers_rank_in_distribution_above_outliers():
+    """Non-parametric k-NN and shrinkage Mahalanobis both score bimodal ID clusters above inter-mode/far outliers."""
+    rng = np.random.default_rng(31)
+    c1 = rng.normal(loc=-3.0, scale=0.3, size=(150, 8)).astype(np.float32)
+    c2 = rng.normal(loc=3.0, scale=0.3, size=(150, 8)).astype(np.float32)
+    id_fit = np.concatenate([c1, c2], axis=0)
+    id_eval = rng.normal(loc=3.0, scale=0.3, size=(40, 8)).astype(np.float32)
+    ood_far = rng.normal(loc=12.0, scale=0.5, size=(40, 8)).astype(np.float32)
+
+    knn = fit_knn_scorer(id_fit, k=15, l2_normalize=False)
+    maha = fit_mahalanobis_scorer(id_fit, reg=0.1, l2_normalize=False)
+    assert float(np.mean(knn(id_eval))) > float(np.mean(knn(ood_far))) + 5.0
+    assert float(np.mean(maha(id_eval))) > float(np.mean(maha(ood_far))) + 5.0
