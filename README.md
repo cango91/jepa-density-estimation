@@ -85,4 +85,4 @@ uv run python scripts/run_vision.py --part all
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT + NOCLAUDE — see [LICENSE](LICENSE).
