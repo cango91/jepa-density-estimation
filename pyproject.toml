@@ -1,5 +1,5 @@
 [project]
-name = "jepa-density-estimation"
+name = "beyond-dimensional-collapse"
 version = "0.1.0"
 description = "Full-rank sign inversion, spectral ordering, and evaluation confounders in Jacobian density estimation for JEPAs (JEPA-SCORE and LeJEPA + SIGReg)."
 readme = "README.md"

@@ -25,7 +25,7 @@ Joint-Embedding Predictive Architectures (JEPAs) regularized toward $\mathcal{N}
 ## Repository Layout
 
 ```text
-jepa-density-estimation/
+beyond-dimensional-collapse/
 ├── pyproject.toml
 ├── src/jepa_score/
 │   ├── sigreg.py                    # LeJEPA loss and folded Epps-Pulley SIGReg
