@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import re
+import shutil
+import subprocess
 import zipfile
 from pathlib import Path
 
@@ -30,7 +32,7 @@ def assert_clean_blind_text(text: str, context: str) -> None:
 
 
 def strip_for_blind_review(tex: str) -> str:
-    """Replace `\\author{...}` and collapse `\\ificlrfinal...\\else...\\fi` blocks to their anonymous branch."""
+    """Anonymize `\\author{...}`, disable `\\iclrfinalcopy`, and keep anonymous `\\ificlrfinal` branches."""
     blind_tex, n_sub = re.subn(
         r"\\author\{.*?\n\}\n",
         r"\\author{Anonymous Authors}\n",
@@ -40,6 +42,13 @@ def strip_for_blind_review(tex: str) -> str:
     )
     if n_sub != 1:
         raise RuntimeError("Could not locate \\author{...} block in paper/main.tex")
+
+    blind_tex = re.sub(
+        r"^[ \t]*\\iclrfinalcopy\b",
+        r"% \\iclrfinalcopy",
+        blind_tex,
+        flags=re.MULTILINE,
+    )
 
     blind_tex = re.sub(
         r"\\ificlrfinal\b(.*?)(?:\\else\b(.*?))?\\fi\b",
@@ -104,9 +113,10 @@ def export_blind_zip(out_zip: Path) -> None:
     print(f"Exported double-blind OpenReview LaTeX archive: {out_zip} ({out_zip.stat().st_size // 1024} KB)")
 
 
-def export_blind_supplementary_zip(out_zip: Path) -> None:
+def export_blind_supplementary_zip(out_zip: Path, blind_pdf: Path | None = None) -> None:
     tex = (PAPER_DIR / "main.tex").read_text(encoding="utf-8")
     blind_tex = strip_for_blind_review(tex)
+    pdf_candidate = blind_pdf if blind_pdf is not None else (PAPER_DIR / "review.pdf")
 
     out_zip.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
@@ -133,8 +143,11 @@ def export_blind_supplementary_zip(out_zip: Path) -> None:
             zf.write(PAPER_DIR / fname, arcname=f"paper/{fname}")
         for fig in sorted((PAPER_DIR / "figures").glob("*.pdf")):
             zf.write(fig, arcname=f"paper/figures/{fig.name}")
-        if (PAPER_DIR / "main.pdf").exists():
-            zf.write(PAPER_DIR / "main.pdf", arcname="paper/main.pdf")
+        if pdf_candidate.exists():
+            if shutil.which("pdftotext"):
+                pdf_txt = subprocess.check_output(["pdftotext", str(pdf_candidate), "-"], text=True)
+                assert_clean_blind_text(pdf_txt, f"blind PDF {pdf_candidate.name}")
+            zf.write(pdf_candidate, arcname="paper/main.pdf")
     _audit_zip(out_zip)
     print(f"Exported double-blind supplementary archive: {out_zip} ({out_zip.stat().st_size // 1024} KB)")
 

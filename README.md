@@ -39,7 +39,7 @@ jepa-density-estimation/
 │   ├── run_vision.py                # FashionMNIST, 2x2 normalization, CIFAR-10 B-scaling, DINOv2 noise, and unified entrypoint
 │   ├── run_extended_vision.py       # Same-layer FashionMNIST, 200-epoch CIFAR-10 2x2 ablation, and 224px foundation JEPAs
 │   ├── make_figures.py              # Generates native 5.5-inch vector PDFs (`paper/figures/fig1..fig4.pdf`, >=7.5pt)
-│   ├── build_paper.py               # Compiles double-blind main.pdf, optional preprint.pdf, and OpenReview archives
+│   ├── build_paper.py               # Compiles preprint main.pdf and optional double-blind review.pdf / archives
 │   ├── export_openreview_bundle.py  # Exports scrubbed double-blind LaTeX source and supplementary code/TSV archives
 │   └── lint.py                      # Enforces comment hygiene, test bar docstrings, and module size caps
 ├── tests/
@@ -63,12 +63,11 @@ Regenerate all four vector PDF figures from the precomputed TSV ledgers in `resu
 
 ```bash
 uv run python scripts/make_figures.py
-uv run python scripts/build_paper.py --preprint --bundle
+uv run python scripts/build_paper.py
 ```
 
-- `paper/main.pdf` is compiled in double-blind review mode (`% \iclrfinalcopy`) with the standard ICLR running header.
-- `paper/preprint.pdf` (gitignored) compiles the non-anonymized preprint with author names and repository link.
-- `paper/iclr2027_anonymous_source.zip` and `paper/iclr2027_anonymous_supplementary.zip` (gitignored) package the scrubbed OpenReview LaTeX and code+TSV+Lean4 archives.
+- `paper/main.pdf` is compiled in non-anonymous preprint mode (`\iclrfinalcopy`) with author names and repository link.
+- Passing `--blind` additionally compiles a gitignored double-blind conference copy at `paper/review.pdf` (or `--blind-main` to write the double-blind build directly to `paper/main.pdf`); `--bundle` exports the scrubbed double-blind archives `paper/iclr2027_anonymous_source.zip` and `paper/iclr2027_anonymous_supplementary.zip` (gitignored).
 
 Verify all machine-checked Lean 4 (`v4.37.1` + Mathlib4 `v4.37.1`) proofs in `lean/`:
 

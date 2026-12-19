@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compile double-blind (`paper/main.pdf`) and optional preprint (`paper/preprint.pdf`) builds."""
+"""Compile preprint (`paper/main.pdf` by default) and optional double-blind builds."""
 
 from __future__ import annotations
 
@@ -65,18 +65,27 @@ def build_pdf(preprint: bool, out_pdf: Path) -> None:
 
         tex = tex_orig
         if preprint:
-            tex, n_sub = re.subn(
-                r"^%\s*\\iclrfinalcopy\b",
-                r"\\iclrfinalcopy",
-                tex,
-                count=1,
-                flags=re.MULTILINE,
-            )
-            if n_sub != 1:
-                raise RuntimeError("Expected commented `% \\iclrfinalcopy` in paper/main.tex")
+            if not re.search(r"^\s*\\iclrfinalcopy\b", tex, flags=re.MULTILINE):
+                tex, n_sub = re.subn(
+                    r"^%\s*\\iclrfinalcopy\b",
+                    r"\\iclrfinalcopy",
+                    tex,
+                    count=1,
+                    flags=re.MULTILINE,
+                )
+                if n_sub != 1:
+                    raise RuntimeError("Could not locate `\\iclrfinalcopy` directive in paper/main.tex")
         else:
             if re.search(r"^\s*\\iclrfinalcopy\b", tex, flags=re.MULTILINE):
-                raise RuntimeError("paper/main.tex must keep `% \\iclrfinalcopy` commented for blind default")
+                tex, n_sub = re.subn(
+                    r"^[ \t]*\\iclrfinalcopy\b",
+                    r"% \\iclrfinalcopy",
+                    tex,
+                    count=1,
+                    flags=re.MULTILINE,
+                )
+                if n_sub != 1:
+                    raise RuntimeError("Could not disable `\\iclrfinalcopy` in paper/main.tex")
 
         (tmp_dir / "main.tex").write_text(tex, encoding="utf-8")
         log_text = compile_in_dir(tmp_dir)
@@ -107,16 +116,33 @@ def build_pdf(preprint: bool, out_pdf: Path) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--preprint", action="store_true", help="Also build non-anonymous paper/preprint.pdf")
+    parser.add_argument("--blind", action="store_true", help="Also build double-blind paper/review.pdf")
+    parser.add_argument(
+        "--blind-main",
+        action="store_true",
+        help="Write the double-blind conference build directly to paper/main.pdf instead of preprint",
+    )
+    parser.add_argument("--preprint", action="store_true", help="Also write a copy of the preprint to paper/preprint.pdf")
     parser.add_argument("--bundle", action="store_true", help="Also export double-blind source and supplementary zips")
     args = parser.parse_args()
 
-    build_pdf(preprint=False, out_pdf=PAPER_DIR / "main.pdf")
+    if args.blind_main:
+        build_pdf(preprint=False, out_pdf=PAPER_DIR / "main.pdf")
+    else:
+        build_pdf(preprint=True, out_pdf=PAPER_DIR / "main.pdf")
+
     if args.preprint:
         build_pdf(preprint=True, out_pdf=PAPER_DIR / "preprint.pdf")
-    if args.bundle:
-        export_blind_zip(PAPER_DIR / "iclr2027_anonymous_source.zip")
-        export_blind_supplementary_zip(PAPER_DIR / "iclr2027_anonymous_supplementary.zip")
+    if args.blind or args.bundle:
+        blind_target = PAPER_DIR / ("main.pdf" if args.blind_main else "review.pdf")
+        if not args.blind_main:
+            build_pdf(preprint=False, out_pdf=blind_target)
+        if args.bundle:
+            export_blind_zip(PAPER_DIR / "iclr2027_anonymous_source.zip")
+            export_blind_supplementary_zip(
+                PAPER_DIR / "iclr2027_anonymous_supplementary.zip",
+                blind_pdf=blind_target,
+            )
 
 
 if __name__ == "__main__":

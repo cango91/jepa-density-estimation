@@ -196,7 +196,7 @@ def make_fig1() -> None:
         marker="^",
         s=18,
         linewidths=0.85,
-        label=r"ResMLP $2\times$ ($W_1/s$)",
+        label=r"ResMLP $2\times$ + SIGReg",
         zorder=5,
     )
     ax.set_xscale("log")
@@ -229,9 +229,9 @@ def make_fig1() -> None:
     tr_sd = np.array([float(r["sigreg_tr_cov_z_sd"]) / 4.0 for r in kl_rows])
     fsg_tr = np.array([float(r["flow_sigreg_tr_cov_z"]) / 4.0 for r in kl_rows])
 
-    ax.errorbar(kl_x, rm_norm, yerr=rm_sd, color=AMBER, marker="s", ls="-", lw=1.4, ms=3.4, capsize=1.5, label=r"RankMe$/d$ (MLP)")
-    ax.errorbar(kl_x, tr_norm, yerr=tr_sd, color=BLUE, marker="o", ls="-", lw=1.4, ms=3.4, capsize=1.5, label=r"$\mathrm{tr}\,\mathrm{Cov}/d$ (MLP)")
-    ax.plot(kl_x, fsg_tr, color=PURPLE, marker="^", ls=":", lw=1.2, ms=3.1, label=r"$\mathrm{tr}\,\mathrm{Cov}/d$ (Flow)")
+    ax.errorbar(kl_x, rm_norm, yerr=rm_sd, color=AMBER, marker="s", ls="-", lw=1.4, ms=3.4, capsize=1.5, label=r"RankMe$/d$ (ResMLP)")
+    ax.errorbar(kl_x, tr_norm, yerr=tr_sd, color=BLUE, marker="o", ls="-", lw=1.4, ms=3.4, capsize=1.5, label=r"$\mathrm{tr}\,\mathrm{Cov}/d$ (ResMLP)")
+    ax.plot(kl_x, fsg_tr, color=PURPLE, marker="^", ls=":", lw=1.2, ms=3.1, label=r"$\mathrm{tr}\,\mathrm{Cov}/d$ (RealNVP)")
     ax.set_xscale("log")
     ax.set_xticks([1e-3, 1e-1, 1e1, 1e3])
     ax.set_ylim(-0.05, 1.15)
@@ -537,11 +537,11 @@ def make_fig3() -> None:
     rng_j = np.random.default_rng(0)
 
     has_1x_seeds = "enc_std1x_seeds" in t5[0] and bool(t5[0]["enc_std1x_seeds"])
-    lbl_1x = r"Enc $1\times$ ($\lambda\!=\!0.8$)" if has_1x_seeds else r"Enc $1\times$ ($\lambda\!=\!0.8$, med)"
+    lbl_1x = r"Out $1\times$ ($\lambda\!=\!0.8$)" if has_1x_seeds else r"Out $1\times$ ($\lambda\!=\!0.8$, med)"
     for col, mk, ls, k_med, k_seeds, lbl in [
         (VERM, "o", "-", "direct_cov_err_med", "direct_seeds", r"Direct $Z$ ($\sigma_0\!=\!12$)"),
-        (AMBER, "s", "-", "enc_wide16x_cov_err_med", "enc_wide16x_seeds", r"Enc $16\times$ ($\lambda\!=\!1$)"),
-        (BLUE, "^", "--", "enc_wide8x_cov_err_med", "enc_wide8x_seeds", r"Enc $8\times$ ($\lambda\!=\!0.8$)"),
+        (AMBER, "s", "-", "enc_wide16x_cov_err_med", "enc_wide16x_seeds", r"Out $16\times$ ($\lambda\!=\!1$)"),
+        (BLUE, "^", "--", "enc_wide8x_cov_err_med", "enc_wide8x_seeds", r"Out $8\times$ ($\lambda\!=\!0.8$)"),
         (GREEN, "D", "-.", "enc_std1x_cov_err_med", "enc_std1x_seeds", lbl_1x),
     ]:
         meds = np.array([float(r[k_med]) for r in t5])
@@ -557,7 +557,7 @@ def make_fig3() -> None:
     ax.set_ylim(0.08, 10000.0)
     ax.set_yticks([0.1, 1.0, 10.0, 100.0, 1000.0, 10000.0])
     ax.set_xlabel(r"Knots $M$ ($\pi/\Delta t$, $t_{\max}\!=\!5$)", labelpad=2)
-    ax.set_ylabel("CovErr (med + 10 seeds)", labelpad=2)
+    ax.set_ylabel("CovErr (10 seeds)", labelpad=2)
     ax.legend(
         loc="lower center",
         bbox_to_anchor=(0.50, 1.01),
