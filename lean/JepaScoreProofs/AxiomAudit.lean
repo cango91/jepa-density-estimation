@@ -1,6 +1,7 @@
 module
 
 public import JepaScoreProofs.SlopeCeiling
+public import JepaScoreProofs.FiniteBatch
 public import JepaScoreProofs.ScalingAndBatch
 public import JepaScoreProofs.KLBarrier
 public import JepaScoreProofs.SubspaceVJP
@@ -107,3 +108,30 @@ Verifies via `#guard_msgs` during `lake build` that every formalized theorem in
 
 /-- info: 'JepaScoreProofs.expected_subspace_vjp_strict_bias' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms JepaScoreProofs.expected_subspace_vjp_strict_bias
+
+/-- info: 'JepaScoreProofs.expected_ep_sq_bias_identity' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms JepaScoreProofs.expected_ep_sq_bias_identity
+
+/-- info: 'JepaScoreProofs.abs_psiKernelBatch_le_and_lt' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms JepaScoreProofs.abs_psiKernelBatch_le_and_lt
+
+/-- info: 'JepaScoreProofs.prop1_part1_slope_ceiling_batch' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms JepaScoreProofs.prop1_part1_slope_ceiling_batch
+
+/-- info: 'JepaScoreProofs.prop1_part2_valley_cliff_batch' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms JepaScoreProofs.prop1_part2_valley_cliff_batch
+
+/-- info: 'JepaScoreProofs.prop1_part3_zero_unique_min_constants_batch' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms JepaScoreProofs.prop1_part3_zero_unique_min_constants_batch
+
+/-- info: 'JepaScoreProofs.prop1_part3_noncollapse_below_window_batch' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms JepaScoreProofs.prop1_part3_noncollapse_below_window_batch
+
+/-- info: 'JepaScoreProofs.prop1_part3_collapse_above_window_batch' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms JepaScoreProofs.prop1_part3_collapse_above_window_batch
+
+/-- info: 'JepaScoreProofs.prop1_part3_b1_global_collapse' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms JepaScoreProofs.prop1_part3_b1_global_collapse
+
+/-- info: 'JepaScoreProofs.discrete_sigreg_nyquist_shift_periodic' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms JepaScoreProofs.discrete_sigreg_nyquist_shift_periodic

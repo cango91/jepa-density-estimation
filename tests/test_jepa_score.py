@@ -403,3 +403,54 @@ def test_schur_complement_integral_matches_subspace_logdet_gap():
         rhs += float(np.trace(quad)) * w_pt / ((1.0 - t_pt) ** 2)
     assert lhs > 0.1
     assert math.isclose(lhs, rhs, rel_tol=1e-6, abs_tol=1e-7)
+
+
+def test_finite_batch_epps_pulley_bias_identity_and_poincare_constants():
+    """Finite-batch Epps-Pulley matches its 1/B characteristic-function bias and Poincare window ratios."""
+    torch.manual_seed(33)
+    bsz, n_mc, num_knots, t_max, sigma = 4, 4000, 17, 5.0, 0.8
+    draws = torch.randn(n_mc, bsz, 1) * sigma
+    mc_vals = [sigreg_epps_pulley(draws[i], num_slices=1, num_knots=num_knots, t_max=t_max).item() for i in range(n_mc)]
+
+    t_grid = np.linspace(0.0, t_max, num_knots)
+    dt = t_max / (num_knots - 1)
+    trap_w = np.full(num_knots, 2.0 * dt)
+    trap_w[0] = trap_w[-1] = dt
+    phi0 = np.exp(-0.5 * t_grid**2)
+    phi_h = np.exp(-0.5 * (sigma**2) * t_grid**2)
+    exact_b = float(np.sum(phi0 * trap_w * ((phi_h - phi0) ** 2 + (1.0 - phi_h**2) / bsz)))
+    assert math.isclose(float(np.mean(mc_vals)), exact_b, abs_tol=8e-3)
+
+    # At B = 1, f === 0 strictly beats nonzero-spread draws in expectation, and t_max = 5 ratios match Proposition 1.
+    b1_zero = sigreg_epps_pulley(torch.zeros(1, 1), num_slices=1, num_knots=num_knots, t_max=t_max).item()
+    b1_spread = float(
+        np.mean([sigreg_epps_pulley(draws[i, :1], num_slices=1, num_knots=num_knots, t_max=t_max).item() for i in range(400)])
+    )
+    assert b1_zero < b1_spread - 0.05
+
+    fine_t = np.linspace(0.0, 5.0, 4001)
+    fine_w = np.exp(-0.5 * fine_t**2)
+    c_inf = float(np.trapezoid(fine_t**2 * fine_w * (1.0 - fine_w), fine_t))
+    c_tilde = float(np.trapezoid(fine_t**2 * fine_w, fine_t))
+    assert math.isclose((c_inf - c_tilde / 2.0) / c_inf, 0.227, abs_tol=1e-3)
+    assert math.isclose((c_inf - c_tilde / 8.0) / c_inf, 0.807, abs_tol=1e-3)
+    assert math.isclose((c_inf - c_tilde / 256.0) / c_inf, 0.994, abs_tol=1e-3)
+
+
+def test_discrete_sigreg_nyquist_shift_periodicity_in_1d():
+    """One-dimensional M-knot LeJEPA loss is invariant under integer multiples of L = 2*pi/dt."""
+    torch.manual_seed(41)
+    num_knots, t_max = 17, 5.0
+    period = 2.0 * math.pi / (t_max / (num_knots - 1))
+    z_views = (torch.randn(2, 32, 1, dtype=torch.float64) + 19.3)
+    mu = float(z_views.mean().item())
+    k_shift = -math.floor(mu / period)
+    z_shifted = z_views + k_shift * period
+    shifted_mean = float(z_shifted.mean().item())
+    assert 0.0 <= shifted_mean < period
+
+    torch.manual_seed(77)
+    loss_orig, _ = lejepa_loss(z_views, lam=0.4, num_slices=8, num_knots=num_knots, t_max=t_max)
+    torch.manual_seed(77)
+    loss_shift, _ = lejepa_loss(z_shifted, lam=0.4, num_slices=8, num_knots=num_knots, t_max=t_max)
+    assert math.isclose(loss_orig.item(), loss_shift.item(), rel_tol=1e-12, abs_tol=1e-12)
