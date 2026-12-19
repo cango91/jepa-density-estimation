@@ -118,6 +118,10 @@ def export_blind_supplementary_zip(out_zip: Path) -> None:
             for p in sorted((REPO_ROOT / folder).rglob("*")):
                 if p.is_file() and "__pycache__" not in p.parts and not p.name.startswith("."):
                     zf.write(p, arcname=p.relative_to(REPO_ROOT).as_posix())
+        if (REPO_ROOT / "lean").exists():
+            for p in sorted((REPO_ROOT / "lean").rglob("*")):
+                if p.is_file() and ".lake" not in p.parts and not p.name.startswith("."):
+                    zf.write(p, arcname=p.relative_to(REPO_ROOT).as_posix())
         for p in sorted((REPO_ROOT / "scripts").glob("*.py")):
             rel = p.relative_to(REPO_ROOT).as_posix()
             if p.name == "export_openreview_bundle.py":

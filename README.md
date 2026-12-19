@@ -45,6 +45,7 @@ jepa-density-estimation/
 ├── tests/
 │   └── test_jepa_score.py           # Behavioral unit tests for SIGReg, scaling laws, BN fusion, Jacobians, Maha, and k-NN
 ├── results/                         # Deterministic TSV ledgers backing every figure and table
+├── lean/                            # Machine-checked Lean 4 + Mathlib4 formalization of Section 2 / Appendix A
 └── paper/                           # LaTeX manuscript, verified BibTeX, style files, and vector PDF figures
 ```
 
@@ -67,7 +68,14 @@ uv run python scripts/build_paper.py --preprint --bundle
 
 - `paper/main.pdf` is compiled in double-blind review mode (`% \iclrfinalcopy`) with the standard ICLR running header.
 - `paper/preprint.pdf` (gitignored) compiles the non-anonymized preprint with author names and repository link.
-- `paper/iclr2027_anonymous_source.zip` and `paper/iclr2027_anonymous_supplementary.zip` (gitignored) package the scrubbed OpenReview LaTeX and code+TSV archives.
+- `paper/iclr2027_anonymous_source.zip` and `paper/iclr2027_anonymous_supplementary.zip` (gitignored) package the scrubbed OpenReview LaTeX and code+TSV+Lean4 archives.
+
+Verify all machine-checked Lean 4 (`v4.37.1` + Mathlib4 `v4.37.1`) proofs in `lean/`:
+
+```bash
+export PATH="$HOME/.elan/bin:$PATH"
+cd lean && lake exe cache get && lake build
+```
 
 Re-run the synthetic and vision experiment suites from scratch:
 

@@ -330,7 +330,7 @@ Pairing PatchShuf audits with same-layer and pre-head Mahalanobis and $k$-NN sho
 \clearpage
 \subsection*{AI use statement}
 {\emergencystretch=1.5em
-In this work, we used a generative AI assistant (Gemini) for software implementation, experiment execution, mathematical derivation checks, figure-script authoring, and readability editing; we did not use generative AI to generate synthetic benchmark datasets in lieu of mathematical definitions or to fabricate citations. Every mathematical proof, unit test, BibTeX entry, and empirical ledger was manually reviewed and verified by the authors, who take full responsibility for the final content of this work.
+In this work, we used a generative AI assistant (Gemini) for software implementation, experiment execution, mathematical derivation checks, Lean~4 formalization authoring, figure-script authoring, and readability editing; we did not use generative AI to generate synthetic benchmark datasets in lieu of mathematical definitions or to fabricate citations. Every mathematical proof, machine-checked Lean~4 theorem, unit test, BibTeX entry, and empirical ledger was reviewed and verified by the authors (with Lean~4 proofs mechanically checked by the Lean \texttt{v4.37.1} kernel), who take full responsibility for the final content of this work.
 \par}
 
 \subsection*{Ethics statement}
@@ -339,11 +339,11 @@ This study uses only public, non-sensitive academic datasets (synthetic distribu
 \par}
 
 \subsection*{Reproducibility statement}
-{\emergencystretch=1.5em
+{\emergencystretch=3.0em
 \ificlrfinal
-Source code, unit tests, figure generators, and deterministic TSV ledgers are publicly available at \url{https://github.com/cango91/jepa-density-estimation}; complete proofs appear in Appendix~\ref{app:proof} and all architectures, schedules, random seeds, and stratified split protocols appear in Appendix~\ref{app:repro}.
+Source code, unit tests, figure generators, deterministic TSV ledgers, and Lean~4 formal proofs in \path{lean/} are available at \url{https://github.com/cango91/jepa-density-estimation}; complete proofs appear in Appendix~\ref{app:proof}, all architectures, schedules, random seeds, and stratified split protocols appear in Appendix~\ref{app:repro}, and the Lean~4 formalization ledger appears in Appendix~\ref{app:lean}.
 \else
-All experiment and plotting scripts in \path{scripts/}, library modules in \path{src/jepa_score/}, unit tests in \path{tests/}, and deterministic TSV ledgers in \path{results/} are provided in the anonymized supplementary archive; complete proofs appear in Appendix~\ref{app:proof} and all architectures, schedules, random seeds, and stratified split protocols appear in Appendix~\ref{app:repro}.
+All experiment and plotting scripts in \path{scripts/}, library modules in \path{src/jepa_score/}, unit tests in \path{tests/}, deterministic TSV ledgers in \path{results/}, and machine-checked Lean~4 proofs in \path{lean/} are provided in the anonymized supplementary archive; complete proofs appear in Appendix~\ref{app:proof}, all architectures, schedules, random seeds, and stratified split protocols appear in Appendix~\ref{app:repro}, and the Lean~4 formalization ledger appears in Appendix~\ref{app:lean}.
 \fi
 \par}
 
@@ -377,6 +377,7 @@ Stationarity $\delta \mathcal{J}_{\mathrm{SIGReg}}[f^*] = 0$ gives the second-or
 Since $q \in L^1(\mathbb{R})$ and $|\Psi_{f^*,q}| < 8$, $(p f^{*\prime})' \in L^1(\mathbb{R})$, so $L_\pm = \lim_{x \to \pm\infty} p(x)f^{*\prime}(x)$ exist; because Cauchy--Schwarz on $\int_{\mathbb{R}} p = 1$ gives $\int_{x_0}^\infty dx/p(x) = \int_{-\infty}^{-x_0} dx/p(x) = \infty$, finite Dirichlet energy $\int_{\mathbb{R}} (pf^{*\prime})^2/p\,dx < \infty$ forces $L_+ = L_- = 0$.
 Integrating over $(-\infty, x]$ and $[x, \infty)$ then yields
 \begin{equation}
+\label{eq:ray_integral}
 \begin{aligned}
 p(x)\,f^{*\prime}(x) &= \frac{\lambda}{(1-\lambda)\sigma_{\mathrm{aug}}^2}\int_{-\infty}^x q(u)\Psi_{f^*,q}\bigl(f^*(u)\bigr)\,du \\
 &= -\frac{\lambda}{(1-\lambda)\sigma_{\mathrm{aug}}^2}\int_x^{\infty} q(u)\Psi_{f^*,q}\bigl(f^*(u)\bigr)\,du.
@@ -388,6 +389,7 @@ Bounding the two integrals by $8 F_q(x)$ and $8(1 - F_q(x))$ and noting $\min(F_
 Suppose $|f^*(m_2) - f^*(m_1)| \ge \Delta > 0$ across $I_1 = [m_1 - r, m_1 + r]$ and $I_2 = [m_2 - r, m_2 + r]$ with $r > 0$ and $m_1 + r < m_2 - r$.
 By Part~1 and $p(x) \ge p_{\mathrm{mode}} > 0$ on $I_1 \cup I_2$, $|f^{*\prime}(x)| \le M_{\mathrm{mode}} = \frac{4\lambda}{(1-\lambda)\sigma_{\mathrm{aug}}^2 p_{\mathrm{mode}}}$ on $I_1 \cup I_2$, so
 \begin{equation}
+\label{eq:inner_sep}
 \bigl|f^*(m_2 - r) - f^*(m_1 + r)\bigr| \;\ge\; \bigl|f^*(m_2) - f^*(m_1)\bigr| - \int_{m_1}^{m_1+r} |f^{*\prime}| - \int_{m_2-r}^{m_2} |f^{*\prime}| \;\ge\; \Delta - 2r\,M_{\mathrm{mode}}.
 \end{equation}
 By the Mean Value Theorem on $[m_1 + r, m_2 - r]$, there exists $x_{\mathrm{val}} \in (m_1 + r, m_2 - r)$ with $|f^{*\prime}(x_{\mathrm{val}})| \ge \frac{\Delta - 2r M_{\mathrm{mode}}}{m_2 - m_1 - 2r} > M_{\mathrm{mode}}$ whenever $M_{\mathrm{mode}} < \frac{\Delta}{m_2 - m_1}$.
@@ -396,11 +398,13 @@ By the Mean Value Theorem on $[m_1 + r, m_2 - r]$, there exists $x_{\mathrm{val}
 Among constant maps $f \equiv c$, $|e^{itc} - \varphi_0(t)|^2 = 1 - 2\varphi_0(t)\cos(tc) + \varphi_0(t)^2 \ge (1 - \varphi_0(t))^2$ with strict inequality for $tc \notin 2\pi\mathbb{Z}$ (hence a.e.\ on $(0, t_{\max})$ when $c \ne 0$), so $f \equiv 0$ uniquely minimizes $\mathcal{J}_{\mathrm{SIGReg}}$ over constants.
 For any $g \in H^1(p) \cap L^\infty$ with $\int p g = 0$ and $\mathrm{Var}_p(g) > 0$, boundedness gives all moments and expanding $\varphi_{\epsilon g_\# p}(t) = 1 - \frac{1}{2}\epsilon^2 t^2 \mathrm{Var}_p(g) - \frac{i}{6}\epsilon^3 t^3 \mathbb{E}_p[g^3] + O(\epsilon^4)$ yields
 \begin{equation}
+\label{eq:poincare_subopt}
 \mathcal{J}_{\mathrm{SIGReg}}[\epsilon g] - \mathcal{J}_{\mathrm{SIGReg}}[0] = \frac{\epsilon^2}{2}\!\left[(1-\lambda)\sigma_{\mathrm{aug}}^2 \int_{\mathbb{R}} p(x)g'(x)^2\,dx \;-\; 4\lambda C_{t_{\max}}\,\mathrm{Var}_p(g)\right] + O(\epsilon^4).
 \end{equation}
 Centered bounded truncations $g_R = \max(-R,\min(R,g)) - \mathbb{E}_p[\max(-R,\min(R,g))]$ belong to $H^1(p) \cap L^\infty$ and approach the Poincar\'e infimum, so the left-hand side is negative for small $\epsilon$ whenever $\frac{(1-\lambda)\sigma_{\mathrm{aug}}^2}{\lambda} < \frac{4 C_{t_{\max}}}{C_{\mathrm{P}}(p)}$.
 Conversely, for any $f \in H^1(p)$, if $\mathrm{Var}_p(f) = 0$ then $p > 0$ forces $f = c$ a.e.\ (and everywhere for continuous representatives in $H^1_{\mathrm{loc}}(\mathbb{R})$), reducing to the constant comparison above; if $\mathrm{Var}_p(f) > 0$ and $X, X' \stackrel{\mathrm{i.i.d.}}{\sim} p$, then $1 - |\varphi(t)|^2 = \mathbb{E}[1 - \cos(t(f(X)-f(X')))] \le t^2\mathrm{Var}_p(f)$ and $2\varphi_0(t)(1 - \mathrm{Re}\,\varphi(t)) \ge 0$ give $|\varphi_{f_\# p}(t) - \varphi_0(t)|^2 - (1 - \varphi_0(t))^2 \ge -t^2\mathrm{Var}_p(f)$, whence
 \begin{equation}
+\label{eq:poincare_collapse}
 \mathcal{J}_{\mathrm{SIGReg}}[f] - \mathcal{J}_{\mathrm{SIGReg}}[0] \;\ge\; \frac{1}{2}\!\left[(1-\lambda)\sigma_{\mathrm{aug}}^2 C_{\mathrm{P}}(p) - 4\lambda \tilde{C}_{t_{\max}}\right]\mathrm{Var}_p(f) \;>\; 0
 \end{equation}
 whenever $\frac{(1-\lambda)\sigma_{\mathrm{aug}}^2}{\lambda} > \frac{4\tilde{C}_{t_{\max}}}{C_{\mathrm{P}}(p)}$.
@@ -432,10 +436,13 @@ Let $A = J_f(x)J_f(x)^\top \succ 0$ and $U \in \mathbb{R}^{d \times m}$ with $U^
 For any $s > 0$, set $M_s = A + sI_d \succ 0$ and $W_s = M_s^{-1}U - U(U^\top M_s U)^{-1}$. Expanding $W_s^\top M_s W_s$ with $U^\top U = I_m$ gives $U^\top M_s^{-1}U - (U^\top M_s U)^{-1} = W_s^\top M_s W_s \succeq 0$.
 Applying $\log B = \int_0^\infty (\frac{1}{1+s}I - (B + sI)^{-1})\,ds$ to $B = U^\top A U$ (noting $U^\top A U + sI_m = U^\top M_s U$) and to $A$ yields
 \begin{equation}
+\label{eq:vjp_resolvent}
 \log\det(U^\top A U) - \mathrm{tr}\bigl(U^\top (\log A) U\bigr) = \int_0^\infty \mathrm{tr}(W_s^\top M_s W_s)\,ds \;\ge\; 0.
 \end{equation}
 By continuity in $s$, the integral vanishes iff $W_s = 0$ for all $s > 0$, i.e., $AU = U(U^\top A U)$ ($\mathrm{col}(U)$ is an $A$-invariant subspace). When $\sigma_1(J_f) > \sigma_d(J_f)$ and $1 \le m < d$, $A$-invariant $m$-planes have Haar measure zero in $\mathrm{Gr}(m, d)$, so $\mathbb{E}_U[\hat{s}_{\mathrm{VJP},m}(x)] = \frac{d}{2m}\mathbb{E}_U[\log\det(U^\top A U)] > \frac{d}{2m}\mathrm{tr}(\mathbb{E}_U[UU^\top]\log A) = \frac{1}{2}\mathrm{tr}(\log A) = S_{1:d}(x)$.
 \end{proof}
+
+All propositions, corollaries, remarks, and matrix inequalities above are also mechanically verified in Lean~4 with Mathlib4 (Appendix~\ref{app:lean}).
 
 \section{Experimental Details and Reproducibility}
 \label{app:repro}
@@ -704,5 +711,152 @@ DINOv2-B/14 & 0.00 & $1244.0$ & $1167.4$ & $.574$ & $\mathbf{.804}$ & $\mathbf{.
 \bottomrule
 \end{tabular}
 \end{table}
+
+\clearpage
+\section{Machine-Checked Lean 4 Formalization}
+\label{app:lean}
+
+{\emergencystretch=2.5em
+To eliminate subtle boundary-term, integrability, or matrix-positivity gaps in Section~\ref{sec:theory} and Appendix~\ref{app:proof}, we formalize all theoretical results in Lean~4 (\texttt{leanprover/lean4:v4.37.1}) against Mathlib4 (\texttt{v4.37.1}, revision \texttt{58f6e1abecd1}) in the \texttt{JepaScoreProofs} package (\path{lean/}).
+Running \texttt{lake exe cache get \&\& lake build} inside \path{lean/} compiles all five modules with zero warnings, zero \texttt{sorry} placeholders, and zero user-declared axioms.
+A dedicated compile-time audit module (\path{lean/JepaScoreProofs/AxiomAudit.lean}) runs \texttt{\#guard\_msgs in \#print axioms} across all 31 exported theorems and lemmas during \texttt{lake build}, mechanically certifying that every proof depends solely on Lean's three standard foundational axioms (\texttt{propext}, \texttt{Classical.choice}, and \texttt{Quot.sound}).
+
+\subsection{Analytical Formulations and Proof Architecture}
+
+Table~\ref{tab:app_lean_ledger} maps each paper statement and equation to its corresponding Lean~4 module and theorem identifier. Rather than reducing analytic claims to finite-dimensional algebraic surrogates, the formalization proves the continuous calculus, Lebesgue/Bochner integration, and spectral linear-algebra steps directly over Mathlib4's \texttt{MeasureTheory}, \texttt{HasDerivAt}/\allowbreak\texttt{HasFDerivAt}, and \texttt{Matrix.\allowbreak PosDef} libraries:
+\begin{itemize}
+\item \textbf{Automatic boundary-flux vanishing and ray FTC (Proposition~\ref{prop:ceiling}, Part~1).} Given only a positive integrable density $p \in L^1(\mathbb{R})$, finite Dirichlet energy $\int_{\mathbb{R}} p(x)f^{*\prime}(x)^2\,dx < \infty$, and the stationary Euler--Lagrange ODE $\frac{d}{dx}[p(x)f^{*\prime}(x)] = \frac{\lambda}{(1-\lambda)\sigma_{\mathrm{aug}}^2}q(x)\Psi_{f^*,q}(f^*(x))$, AM--GM ($2|p f^{*\prime}| \le p + p(f^{*\prime})^2$) establishes $p f^{*\prime} \in L^1(\mathbb{R})$. Together with $(p f^{*\prime})' \in L^1(\mathbb{R})$, Mathlib's improper ray FTC lemmas (\texttt{tendsto\_\allowbreak zero\_\allowbreak of\_\allowbreak hasDerivAt\_\allowbreak of\_\allowbreak integrableOn\_\allowbreak Iic} and \texttt{\_Ioi}) prove $\lim_{x \to \pm\infty} p(x)f^{*\prime}(x) = 0$ without assuming boundary conditions a priori, yielding both ray representations in Eq.~\eqref{eq:ray_integral} and the ceilings in Eq.~\eqref{eq:slope_bound}.
+\item \textbf{Non-asymptotic Poincar\'e window bounds (Proposition~\ref{prop:ceiling}, Part~3).} For $q = p$, writing $\varphi_{f_\# p}(t) = \alpha(t) + i\beta(t)$ with $\alpha(t) = \int p\cos(tf)$ and $\beta(t) = \int p\sin(tf)$, the lower-threshold theorem replaces asymptotic $O(\epsilon^4)$ notation in Eq.~\eqref{eq:poincare_subopt} with an explicit quartic/sextic Taylor remainder via \texttt{Real.\allowbreak cos\_\allowbreak le\_\allowbreak one\_\allowbreak sub\_\allowbreak sq\_\allowbreak div\_\allowbreak two\_\allowbreak add\_\allowbreak pow\_\allowbreak four} and \texttt{Real.\allowbreak abs\_\allowbreak sub\_\allowbreak sin\_\allowbreak le}, exhibiting a concrete $\epsilon > 0$ with $\mathcal{J}_{\mathrm{SIGReg}}[\epsilon g] < \mathcal{J}_{\mathrm{SIGReg}}[0]$. Conversely, above $4\tilde{C}_{t_{\max}}/C_{\mathrm{P}}(p)$, Cauchy--Schwarz on $\cos(t(f - \mu_f)) = \cos(tf)\cos(t\mu_f) + \sin(tf)\sin(t\mu_f)$ proves $1 - (\alpha(t)^2 + \beta(t)^2) \le t^2\mathrm{Var}_p(f)$ on a single probability space without product-measure Fubini hypotheses, establishing Eq.~\eqref{eq:poincare_collapse}.
+\item \textbf{KL barrier sandwiches, monotone Lyapunov uniqueness, and tails (Proposition~\ref{prop:kl}).} Strict monotonicity ($f' > 0$) and $\int q f = 0$ prove $M_q(x) = -\int_{-\infty}^x q f = \int_x^\infty q f > 0$ on $(-\infty, x)$ and $(x, \infty)$ by support positivity on atom-free Lebesgue rays. At $q = p$, adding the two ray representations directly yields $2\tilde{M}_\eta(x) \le \int p|g_\eta| \le 2\mathbb{E}_p[|X|]$. For uniqueness under $\mathbb{E}_p[X^2] < \infty$, differentiating $\Phi(x) = (f_1(x) - f_2(x))(B_1(x) - B_2(x))$ gives $\Phi'(x) = p(f_1' - f_2')^2(\eta + \frac{1}{f_1'f_2'}) + p(f_1 - f_2)^2 \ge 0$; dominated convergence on tail indicators forces $\lim_{|x|\to\infty}\Phi(x) = 0$, so monotonicity forces $\Phi \equiv 0$, $\Phi' \equiv 0$, and $f_1 \equiv f_2$.
+\item \textbf{Spectral resolvent representation of $\log\det$ (Section~\ref{sec:theory}, Eq.~\ref{eq:vjp_resolvent}).} Using Mathlib's Hermitian spectral theorem (\texttt{Matrix.\allowbreak IsHermitian.\allowbreak spectral\_\allowbreak theorem}), \texttt{Subspace\allowbreak VJP.\allowbreak lean} defines the symmetric matrix logarithm $\operatorname{symLog} B = Q\,\mathrm{diag}(\log \lambda_i)\,Q^\top$ for any $B \succ 0$, proves the scalar resolvent identity $\int_0^\infty (\frac{1}{1+s} - \frac{1}{\lambda+s})\,ds = \log\lambda$ via monotone improper FTC, lifts it to $\mathrm{tr}(P\,\operatorname{symLog} B)$ for $P = I_m$ on $U^\top A U$ and $P = U U^\top$ on $A$, and cancels the $\frac{1}{1+s}I_m$ terms via $U^\top U = I_m$ to obtain Eq.~\eqref{eq:vjp_resolvent} and strict upward expectation bias $\mathbb{E}_U[\hat{s}_{\mathrm{VJP},m}] > S_{1:d}$.
+\end{itemize}
+\par}
+
+\begin{table}[htb]
+\centering
+\caption{\textbf{Correspondence ledger between Section~\ref{sec:theory}, Appendix~\ref{app:proof}, and the Lean~4 \texttt{JepaScore\allowbreak Proofs} package in \texttt{lean/\allowbreak JepaScore\allowbreak Proofs/}.} All theorems compile under Lean \texttt{v4.37.1} and Mathlib4 \texttt{v4.37.1} with zero \texttt{sorry} and standard kernel axioms.}
+\label{tab:app_lean_ledger}
+\scriptsize
+\setlength{\tabcolsep}{2.4pt}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{2.80cm}>{\raggedright\arraybackslash}p{3.02cm}>{\raggedright\arraybackslash}p{4.20cm}>{\raggedright\arraybackslash}p{3.35cm}@{}}
+\toprule
+Paper Result / Equation & Lean Module & Exported Theorem Identifier(s) & Core Mathlib4 Machinery \\
+\midrule
+Prop.~\ref{prop:ceiling}, Part~1: EP kernel $|\Psi_{f,q}(z)| < 8$ & \texttt{SlopeCeiling.lean} & \texttt{integral\_\allowbreak t\_\allowbreak mul\_\allowbreak phi0}, \texttt{abs\_\allowbreak psiKernel\_\allowbreak le\_\allowbreak and\_\allowbreak lt\_\allowbreak eight} & Interval FTC on $t e^{-t^2/2}$; unit-modulus $\mathbb{C}$ exponential bound \\
+\midrule
+Prop.~\ref{prop:ceiling}, Part~1: Dual ray ODE \& $1/p(x)$ ceiling, Eqs.~\eqref{eq:slope_bound}, (10) & \texttt{SlopeCeiling.lean} & \texttt{integrable\_\allowbreak density\_\allowbreak mul\_\allowbreak deriv}, \texttt{prop1\_\allowbreak part1\_\allowbreak slope\_\allowbreak ceiling} & AM--GM $L^1$ bound; improper ray FTC (\texttt{Iic}/\texttt{Ioi}) with $L_\pm = 0$ \\
+\midrule
+Sec.~\ref{sec:theory}: Gaussianization breakdown $\rho_{\mathrm{inv}} > c_1(x_0)$ & \texttt{SlopeCeiling.lean} & \texttt{no\_\allowbreak exact\_\allowbreak gaussianization\_\allowbreak above\_\allowbreak c1} & Stationary ceiling vs.\ pushforward $|f_0'(x_0)| \ge \sqrt{2\pi}\,p(x_0)$ \\
+\midrule
+Prop.~\ref{prop:ceiling}, Part~2: Valley-cliff bound, Eqs.~\eqref{eq:valley_cliff}, (11) & \texttt{SlopeCeiling.lean} & \texttt{prop1\_\allowbreak part2\_\allowbreak valley\_\allowbreak cliff} & Core drift interval integrals; \texttt{exists\_\allowbreak hasDerivAt\_\allowbreak eq\_\allowbreak slope} \\
+\midrule
+Prop.~\ref{prop:ceiling}, Part~3: Constant min \& Poincar\'e window, Eqs.~(12)--(13) & \texttt{SlopeCeiling.lean} & \texttt{prop1\_\allowbreak part3\_\allowbreak zero\_\allowbreak unique\_\allowbreak min\_\allowbreak constants}, \texttt{prop1\_\allowbreak part3\_\allowbreak noncollapse\_\allowbreak below\_\allowbreak window}, \texttt{prop1\_\allowbreak part3\_\allowbreak collapse\_\allowbreak above\_\allowbreak window} & Support positivity; explicit quartic/sextic $\cos/\sin$ bounds; centered characteristic-function bound \\
+\midrule
+Cor.~\ref{cor:scaling}: $\mathbb{R}^D$ spatial rescaling \& AUROC invariance & \texttt{ScalingAndBatch.lean} & \texttt{rescaleEncoder\_\allowbreak comp\_\allowbreak rescaleView}, \texttt{hasFDerivAt\_\allowbreak rescaleEncoder}, \texttt{corollary1\_\allowbreak score\_\allowbreak and\_\allowbreak density\_\allowbreak shifts}, \texttt{shift\_\allowbreak preserves\_\allowbreak order\_\allowbreak and\_\allowbreak auroc} & Normed-space Fr\'echet chain rule; singular-value/density log shifts; Mann--Whitney kernel invariance \\
+\midrule
+Rem.~\ref{rem:batch_d}: Minibatch-$B$ scaling \& $c_B$ clipping & \texttt{ScalingAndBatch.lean} & \texttt{remark1\_\allowbreak batch\_\allowbreak scaling\_\allowbreak equivalence}, \texttt{remark1\_\allowbreak reference\_\allowbreak constants}, \texttt{remark1\_\allowbreak clip\_\allowbreak and\_\allowbreak adamw\_\allowbreak invariance} & Effective $\lambda_{\mathrm{eff}} = B\lambda_{\mathrm{ref}}/c_B$ ($c_{256}=13.75$); norm-clip \& AdamW homogeneity \\
+\midrule
+Prop.~\ref{prop:kl}: KL moment bound \& quadratic root, Eq.~\eqref{eq:kl_slope_general} & \texttt{KLBarrier.lean} & \texttt{kl\_\allowbreak quadratic\_\allowbreak tail\_\allowbreak pointwise}, \texttt{prop2\_\allowbreak kl\_\allowbreak slope\_\allowbreak general} & Log-divergence inequality; ray FTC; strict monotonicity $M_q(x) > 0$ \\
+\midrule
+Prop.~\ref{prop:kl}: Clean-anchor $<1/\sqrt{\eta}$ \& $\tilde{M}_\eta \le \mathbb{E}_p[|X|]$ & \texttt{KLBarrier.lean} & \texttt{prop2\_\allowbreak clean\_\allowbreak anchor\_\allowbreak bounds} & MVT $1$-Lipschitz bound on $g_\eta$; two-ray mass bound $2\tilde{M}_\eta \le \mathbb{E}_p[|g_\eta|]$ \\
+\midrule
+Prop.~\ref{prop:kl}, items~(i)--(ii): Tail \& deep-valley sandwiches & \texttt{KLBarrier.lean} & \texttt{prop2\_\allowbreak item\_\allowbreak i\_\allowbreak sandwich}, \texttt{prop2\_\allowbreak item\_\allowbreak ii\_\allowbreak valley\_\allowbreak barrier} & Exact $S_\eta$ and $R_\eta$ rationalizations; \texttt{IsCompact.\allowbreak exists\_\allowbreak isMinOn} \\
+\midrule
+Prop.~\ref{prop:kl}, item~(iii): Uniqueness, $\mathcal{N}(0,\sigma^2)$, $e^{-x^4}$ tail & \texttt{KLBarrier.lean} & \texttt{prop2\_\allowbreak item\_\allowbreak iii\_\allowbreak uniqueness}, \texttt{prop2\_\allowbreak item\_\allowbreak iii\_\allowbreak gaussian\_\allowbreak solution}, \texttt{prop2\_\allowbreak item\_\allowbreak iii\_\allowbreak supergaussian\_\allowbreak tail} & Monotone Lyapunov $\Phi$ + dominated tail vanishing; $u^3 e^{-u^4}$ ray FTC + squeeze limit \\
+\midrule
+Sec.~\ref{sec:theory} \& App.~\ref{app:proof}: Strict subspace-VJP Jensen bias, Eq.~(14) & \texttt{SubspaceVJP.lean} & \texttt{schur\_\allowbreak resolvent\_\allowbreak identity}, \texttt{trace\_\allowbreak schur\_\allowbreak eq\_\allowbreak zero\_\allowbreak iff\_\allowbreak invariant}, \texttt{subspace\_\allowbreak vjp\_\allowbreak jensen\_\allowbreak eq\_\allowbreak and\_\allowbreak strict}, \texttt{expected\_\allowbreak subspace\_\allowbreak vjp\_\allowbreak strict\_\allowbreak bias} & \texttt{Matrix.\allowbreak PosDef} Schur defect $W_s$; unitary \texttt{symLog} resolvent integral; expectation strict inequality \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Selected Lean 4 Theorem Signatures}
+
+Below we reproduce four representative theorem signatures verbatim (up to math-symbol typesetting of Lean's Unicode tokens) from \path{lean/JepaScoreProofs/}; complete proofs appear in the supplementary archive.
+
+\noindent\begin{minipage}{\linewidth}
+\setlength{\parskip}{0.5pt}
+\textbf{1.\ Exact $1/p(x)$ slope ceiling (\texttt{SlopeCeiling.lean}).}\par\vspace{2pt}
+\noindent\rule{\linewidth}{0.4pt}\par\vspace{2pt}
+{\scriptsize\ttfamily\raggedright
+theorem prop1\_part1\_slope\_ceiling\par
+\hspace*{1.2em}\{lam sigAug Mpsi : $\mathbb{R}$\} (hlam0 : 0 < lam) (hlam1 : lam < 1) (hsig : 0 < sigAug)\par
+\hspace*{1.2em}(hMpsi : 0 $\le$ Mpsi) (hMpsi8 : Mpsi $\le$ 8) \{p q f df psi : $\mathbb{R} \to \mathbb{R}$\}\par
+\hspace*{1.2em}(hp\_pos : $\forall$ x, 0 < p x) (hp\_int : Integrable p volume)\par
+\hspace*{1.2em}(hdir\_int : Integrable (fun x $\mapsto$ p x * df x \^{} 2) volume)\par
+\hspace*{1.2em}(hq\_nonneg : $\forall$ x, 0 $\le$ q x) (hq\_int : Integrable q volume) (hq\_mass : $\int$ u, q u = 1)\par
+\hspace*{1.2em}(hpsi\_meas : AEStronglyMeasurable (fun u $\mapsto$ psi (f u)) volume) (hpsi\_bdd : $\forall$ u, |psi (f u)| $\le$ Mpsi)\par
+\hspace*{1.2em}(hode : $\forall$ x, HasDerivAt (fun y $\mapsto$ p y * df y)\par
+\hspace*{2.4em}((lam / ((1 - lam) * sigAug \^{} 2)) * (q x * psi (f x))) x) (x : $\mathbb{R}$) :\par
+\hspace*{1.2em}let c := lam / ((1 - lam) * sigAug \^{} 2);\hspace*{0.6em}let Fq := $\int$ u in Iic x, q u\par
+\hspace*{1.2em}(p x * df x = c * $\int$ u in Iic x, q u * psi (f u)) $\land$\par
+\hspace*{1.2em}(p x * df x = -c * $\int$ u in Ioi x, q u * psi (f u)) $\land$\par
+\hspace*{1.2em}|df x| $\le$ (Mpsi * lam / ((1 - lam) * sigAug \^{} 2)) * (min Fq (1 - Fq) / p x) $\land$\par
+\hspace*{1.2em}(Mpsi * lam / ((1 - lam) * sigAug \^{} 2)) * (min Fq (1 - Fq) / p x) $\le$\par
+\hspace*{2.4em}(4 * lam / ((1 - lam) * sigAug \^{} 2)) * (1 / p x)\par
+}\vspace{1pt}\noindent\rule{\linewidth}{0.4pt}
+\end{minipage}\medskip
+
+\noindent\begin{minipage}{\linewidth}
+\setlength{\parskip}{0.5pt}
+\textbf{2.\ Valley-cliff bound and Poincar\'e collapse threshold (\texttt{SlopeCeiling.lean}).}\par\vspace{2pt}
+\noindent\rule{\linewidth}{0.4pt}\par\vspace{2pt}
+{\scriptsize\ttfamily\raggedright
+theorem prop1\_part2\_valley\_cliff\par
+\hspace*{1.2em}\{lam sigAug pMode m1 m2 r Delta : $\mathbb{R}$\} (hlam0 : 0 < lam) (hlam1 : lam < 1)\par
+\hspace*{1.2em}(hsig : 0 < sigAug) (hpMode : 0 < pMode) (hr : 0 < r)\par
+\hspace*{1.2em}(hsep\_cores : m1 + r < m2 - r) (\_hDelta : 0 < Delta) \{p f df : $\mathbb{R} \to \mathbb{R}$\}\par
+\hspace*{1.2em}(hf\_deriv : $\forall$ x, HasDerivAt f (df x) x) (hdf\_cont : Continuous df)\par
+\hspace*{1.2em}(hceil : $\forall$ x, |df x| $\le$ (4 * lam / ((1 - lam) * sigAug \^{} 2)) * (1 / p x))\par
+\hspace*{1.2em}(hp\_cores : $\forall$ x $\in$ Icc (m1 - r) (m1 + r) $\cup$ Icc (m2 - r) (m2 + r), pMode $\le$ p x)\par
+\hspace*{1.2em}(hsep\_modes : Delta $\le$ |f m2 - f m1|)\par
+\hspace*{1.2em}(hM\_lt : (4 * lam / ((1 - lam) * sigAug \^{} 2 * pMode)) < Delta / (m2 - m1)) :\par
+\hspace*{1.2em}let Mmode := 4 * lam / ((1 - lam) * sigAug \^{} 2 * pMode)\par
+\hspace*{1.2em}$\exists$ xVal $\in$ Ioo (m1 + r) (m2 - r), (Delta - 2 * r * Mmode) / (m2 - m1 - 2 * r) $\le$ |df xVal| $\land$\par
+\hspace*{2.4em}Mmode < (Delta - 2 * r * Mmode) / (m2 - m1 - 2 * r) $\land$\par
+\hspace*{2.4em}$\forall$ x $\in$ Icc (m1 - r) (m1 + r) $\cup$ Icc (m2 - r) (m2 + r), |df x| $\le$ Mmode\par
+\vspace{3pt}
+theorem prop1\_part3\_collapse\_above\_window \{lam sigAug tMax cPoincare : $\mathbb{R}$\}\par
+\hspace*{1.2em}(hlam0 : 0 < lam) (hlam1 : lam < 1) (hsig : 0 < sigAug) (htMax : 0 < tMax) (hcP : 0 < cPoincare) ...\par
+\hspace*{1.2em}(hpoincare : cPoincare * ($\int$ x, p x * (f x - $\int$ u, p u * f u) \^{} 2) $\le$ $\int$ x, p x * df x \^{} 2)\par
+\hspace*{1.2em}(hcollapse : ((1 - lam) * sigAug \^{} 2) / lam > 4 * cTildeTmax tMax / cPoincare) :\par
+\hspace*{1.2em}let varF := $\int$ x, p x * (f x - $\int$ u, p u * f u) \^{} 2\par
+\hspace*{1.2em}((1 - lam) * sigAug \^{} 2 * cPoincare - 4 * lam * cTildeTmax tMax) / 2 * varF $\le$\par
+\hspace*{2.4em}jSigReg lam sigAug tMax p f df - jSigReg lam sigAug tMax p (fun \_ $\mapsto$ 0) (fun \_ $\mapsto$ 0) $\land$\par
+\hspace*{1.2em}0 < ((1 - lam) * sigAug \^{} 2 * cPoincare - 4 * lam * cTildeTmax tMax) / 2 * varF\par
+}\vspace{1pt}\noindent\rule{\linewidth}{0.4pt}
+\end{minipage}\medskip
+
+\noindent\begin{minipage}{\linewidth}
+\setlength{\parskip}{0.5pt}
+\textbf{3.\ Bijective KL stationary root, valley barrier, and uniqueness (\texttt{KLBarrier.lean}).}\par\vspace{2pt}
+\noindent\rule{\linewidth}{0.4pt}\par\vspace{2pt}
+{\scriptsize\ttfamily\raggedright
+theorem prop2\_kl\_slope\_general \{eta : $\mathbb{R}$\} (heta : 0 < eta) \{p q f df : $\mathbb{R} \to \mathbb{R}$\}\par
+\hspace*{1.2em}(hp\_pos : $\forall$ x, 0 < p x) (hq\_pos : $\forall$ x, 0 < q x) (hf\_deriv : $\forall$ x, HasDerivAt f (df x) x)\par
+\hspace*{1.2em}(hdf\_pos : $\forall$ x, 0 < df x) (hqf\_int : Integrable (fun u $\mapsto$ q u * f u) volume)\par
+\hspace*{1.2em}(hode : $\forall$ x, HasDerivAt (fun y $\mapsto$ eta * p y * df y - q y / df y) (q x * f x) x)\par
+\hspace*{1.2em}(hlim\_bot : Tendsto (fun y $\mapsto$ eta * p y * df y - q y / df y) atBot ($\mathcal{N}$ 0))\par
+\hspace*{1.2em}(hlim\_top : Tendsto (fun y $\mapsto$ eta * p y * df y - q y / df y) atTop ($\mathcal{N}$ 0)) (x : $\mathbb{R}$) :\par
+\hspace*{1.2em}let Mq := -$\int$ u in Iic x, q u * f u\par
+\hspace*{1.2em}($\int$ u, q u * f u = 0) $\land$ (Mq = $\int$ u in Ioi x, q u * f u) $\land$ 0 < Mq $\land$\par
+\hspace*{1.2em}df x = (2 * q x) / (Mq + Real.sqrt (Mq \^{} 2 + 4 * eta * p x * q x))\par
+}\vspace{1pt}\noindent\rule{\linewidth}{0.4pt}
+\end{minipage}\medskip
+
+\noindent\begin{minipage}{\linewidth}
+\setlength{\parskip}{0.5pt}
+\textbf{4.\ Strict subspace-VJP resolvent identity and Jensen bias (\texttt{SubspaceVJP.lean}).}\par\vspace{2pt}
+\noindent\rule{\linewidth}{0.4pt}\par\vspace{2pt}
+{\scriptsize\ttfamily\raggedright
+theorem subspace\_vjp\_jensen\_eq\_and\_strict\par
+\hspace*{1.2em}\{d m : $\mathbb{N}$\} \{A : Matrix (Fin d) (Fin d) $\mathbb{R}$\} (hA : A.PosDef)\par
+\hspace*{1.2em}\{U : Matrix (Fin d) (Fin m) $\mathbb{R}$\} (hU : U$^{\top}$ * U = 1) :\par
+\hspace*{1.2em}let integrand := fun s : $\mathbb{R} \mapsto$ ((schurDefect A U s)$^{\top}$ * shiftedGram A s * schurDefect A U s).trace\par
+\hspace*{1.2em}IntegrableOn integrand (Set.Ioi 0) volume $\land$\par
+\hspace*{1.2em}Real.log (U$^{\top}$ * A * U).det - (U$^{\top}$ * symLog A hA * U).trace = $\int$ s in Set.Ioi (0 : $\mathbb{R}$), integrand s $\land$\par
+\hspace*{1.2em}0 $\le$ Real.log (U$^{\top}$ * A * U).det - (U$^{\top}$ * symLog A hA * U).trace $\land$\par
+\hspace*{1.2em}(0 < Real.log (U$^{\top}$ * A * U).det - (U$^{\top}$ * symLog A hA * U).trace $\leftrightarrow$ A * U $\ne$ U * (U$^{\top}$ * A * U))\par
+}\vspace{1pt}\noindent\rule{\linewidth}{0.4pt}
+\end{minipage}
 
 \end{document}
